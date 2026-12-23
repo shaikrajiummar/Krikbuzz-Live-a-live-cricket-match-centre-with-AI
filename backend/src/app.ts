@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import { login, signup } from "./auth.js";
+import { matchesRouter } from "./matches.js";
 
 export const app = express();
 app.use(helmet());
@@ -11,6 +12,8 @@ app.use(express.json({ limit: "32kb" }));
 app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
 app.post("/api/auth/signup", (req, res, next) => { void signup(req, res).catch(next); });
 app.post("/api/auth/login", (req, res, next) => { void login(req, res).catch(next); });
+app.use("/api/matches", matchesRouter);
+app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   void _next;
   console.error("Request failed");

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-ci:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run lint --workspace frontend
+      - run: npm run typecheck --workspace frontend
+      - run: npm test --workspace frontend
+      - run: npm run build --workspace frontend
+
+  backend-ci:
+    name: Backend CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ${{ github.token }}
+          POSTGRES_DB: krikbuzz_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d krikbuzz_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:${{ github.token }}@localhost:5432/krikbuzz_ci
+      DATABASE_URL_UNPOOLED: postgresql://postgres:${{ github.token }}@localhost:5432/krikbuzz_ci
+      JWT_SECRET: ${{ github.token }}
+      JWT_EXPIRES_IN: 1h
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run db:generate --workspace backend
+      - run: npm exec --workspace backend -- prisma validate
+      - run: npm run db:migrate --workspace backend
+      - run: npm run db:seed --workspace backend
+      - run: npm run lint --workspace backend
+      - run: npm run typecheck --workspace backend
+      - run: npm test --workspace backend
+      - run: npm run build --workspace backend
