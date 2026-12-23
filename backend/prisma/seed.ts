@@ -12,8 +12,8 @@ async function seed() {
     create: { id: "demo", format: "T20", status: "SCHEDULED", teams: { home: { name: "India", code: "IND", players: india }, away: { name: "Australia", code: "AUS", players: australia } } },
   });
   const matchInnings = await prisma.innings.upsert({
-    where: { matchId_number: { matchId: "demo", number: 1 } }, update: {},
-    create: { matchId: "demo", number: 1, battingTeam: "IND" },
+    where: { matchId_cycle_number: { matchId: "demo", cycle: 1, number: 1 } }, update: {},
+    create: { matchId: "demo", cycle: 1, number: 1, battingTeam: "IND" },
   });
   if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
     const email = process.env.ADMIN_EMAIL.toLowerCase();

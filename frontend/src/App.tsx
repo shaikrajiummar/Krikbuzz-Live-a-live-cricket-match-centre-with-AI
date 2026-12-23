@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { ArrowRight, CircleDot, ShieldCheck, Trophy } from 'lucide-react'
+import { ArrowRight, CircleDot, ShieldCheck } from 'lucide-react'
 import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from './auth'
+import MatchCentre from './MatchCentre'
 import './App.css'
 
 function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
@@ -20,10 +21,5 @@ function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
     <p className="switch">{signup?'Already a member?':'New to Krikbuzz?'} <Link to={signup?'/login':'/signup'}>{signup?'Sign in':'Create an account'}</Link></p><div className="secure"><ShieldCheck size={16}/> Your account is protected</div></section></main>
 }
 
-function Home() {
-  const { user, logout } = useAuth()
-  return <main className="home"><nav><Link className="brand" to="/"><span className="brand-mark"><CircleDot size={22}/></span> krik<span>buzz</span></Link><div className="nav-user">{user?<><span>{user.name}</span><button className="text-button" onClick={logout}>Sign out</button></>:<><Link to="/login">Sign in</Link><Link className="nav-cta" to="/signup">Join free</Link></>}</div></nav>
-    <section className="hero"><div className="hero-copy"><p className="eyebrow"><span className="live-dot"/> THE GAME, AS IT HAPPENS</p><h1>Every ball.<br/><em>Every moment.</em></h1><p className="hero-lede">The home of live cricket. Follow the action, find your people, and feel every turn of the game.</p><Link className="primary explore" to={user?'#match':'/signup'}>{user?'Explore match centre':'Get started'} <ArrowRight size={18}/></Link></div><div className="hero-score"><div className="score-top"><span>INTERNATIONAL T20</span><span className="live-pill"><i/> COMING SOON</span></div><div className="teams"><div><span className="flag">🇮🇳</span><b>IND</b><small>India</small></div><span className="vs">v</span><div><span className="flag">🇦🇺</span><b>AUS</b><small>Australia</small></div></div><div className="score-note"><Trophy size={17}/> Your match centre is warming up</div></div></section>
-    <section id="match" className="features"><article><span className="feature-icon"><CircleDot/></span><h2>Live, ball by ball</h2><p>Stay close to every delivery with real-time score updates and commentary.</p></article><article><span className="feature-icon"><Trophy/></span><h2>Make your call</h2><p>Predict the over, back your cricket instincts, and climb the leaderboard.</p></article><article><span className="feature-icon"><ShieldCheck/></span><h2>Fans in the stands</h2><p>Share the match with fellow fans in a lively, welcoming chat.</p></article></section><footer>KRIKBUZZ LIVE <span>Built for the love of cricket.</span></footer></main>
-}
+function Home() { const { user, logout } = useAuth(); return <MatchCentre user={user} logout={logout} /> }
 export default function App(){return <AuthProvider><BrowserRouter><Routes><Route path="/" element={<Home/>}/><Route path="/login" element={<AuthPage mode="login"/>}/><Route path="/signup" element={<AuthPage mode="signup"/>}/></Routes></BrowserRouter></AuthProvider>}
