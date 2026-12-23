@@ -29,9 +29,13 @@ To require CI before merging, protect `main` in GitHub repository Settings → B
 - `POST /api/matches/:id/predictions` with `{ "innings": 1, "over": 5, "bucket": "6-10" }` (fan bearer token required)
 - `GET /api/matches/:id/predictions` for the authenticated fan's current window and history
 - `GET /api/matches/:id/leaderboard` for the current match cycle
+- `POST /api/matches/:id/ask` with `{ "question": "..." }`; Gemini classifies the question and answers from stored match facts
+- `POST /api/matches/:id/chat` with `{ "text": "..." }` (bearer token required); messages are moderated before storage
+- `GET /api/matches/:id/chat?limit=50` for recent chat history
+- `GET /api/matches/:id/summaries` for persisted innings summaries
 
 Prediction over numbers are one-based (`1`–`20`); ball notation remains zero-based (`0.1`–`19.6`). A window closes on the first delivery, including a wide or no-ball. Completed overs settle to 10, 3, or 0 points; incomplete innings overs are voided.
 
 Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before seeding to provision or promote the configured admin account. Public signup always creates a fan.
 
-The demo T20 simulator starts with the API, persists each delivery and score snapshot, and streams committed deliveries over `/ws?matchId=demo&since=0`. Admin simulation uses the same scorer. Predictions, chat, and AI are not active.
+The demo T20 simulator starts with the API, persists each delivery and score snapshot, and streams committed deliveries over `/ws?matchId=demo&since=0`. Commentary and innings summaries process asynchronously; delayed AI commentary displays the deterministic delivery description. Set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in the backend environment to enable Gemini. Tests use mocked providers and do not make paid requests. AI events (`commentary_update`, `chat_message`, `innings_summary`) do not advance the ball replay sequence.

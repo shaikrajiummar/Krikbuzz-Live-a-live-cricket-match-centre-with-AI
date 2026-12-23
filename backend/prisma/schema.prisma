@@ -31,6 +31,20 @@ enum PredictionStatus {
   VOID
 }
 
+enum CommentaryStatus {
+  PENDING
+  PROCESSING
+  AI
+  FALLBACK
+}
+
+enum SummaryStatus {
+  PENDING
+  PROCESSING
+  AI
+  FALLBACK
+}
+
 model User {
   id           String        @id @default(cuid())
   email        String        @unique
@@ -83,6 +97,9 @@ model Ball {
   extras           Json     @default("{}")
   wicket           Json?
   commentary       String?
+  commentaryStatus CommentaryStatus @default(FALLBACK)
+  commentaryAttempts Int @default(0)
+  commentaryClaimedAt DateTime?
   delivery         Json     @default("{}")
   score            Json     @default("{}")
   innings          Innings  @relation(fields: [inningsId], references: [id], onDelete: Cascade)
@@ -128,8 +145,14 @@ model ChatMessage {
 model InningsSummary {
   id        String   @id @default(cuid())
   inningsId String
-  content   String
+  content   String @default("")
+  highlights Json @default("[]")
+  facts     Json @default("{}")
+  status    SummaryStatus @default(FALLBACK)
+  attempts  Int @default(0)
+  claimedAt DateTime?
   innings   Innings  @relation(fields: [inningsId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  @@unique([inningsId])
   @@index([inningsId, createdAt])
 }

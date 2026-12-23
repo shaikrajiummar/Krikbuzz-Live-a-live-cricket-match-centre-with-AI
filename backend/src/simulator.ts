@@ -14,6 +14,8 @@ export interface CommittedBall {
   delivery: Record<string, unknown>;
   score: ReturnType<typeof scoreView>;
   createdAt: Date;
+  commentary?: string | null;
+  commentarySource?: "ai" | "fallback";
 }
 
 const india = ["Rohit Sharma", "Yashasvi Jaiswal", "Virat Kohli", "Suryakumar Yadav", "Hardik Pandya", "Rishabh Pant", "Ravindra Jadeja", "Axar Patel", "Kuldeep Yadav", "Jasprit Bumrah", "Arshdeep Singh"];
@@ -109,6 +111,7 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
         extras: delivery.extras as Prisma.InputJsonValue,
         ...(input.wicket ? { wicket: input.wicket as Prisma.InputJsonValue } : {}),
         commentary: `${delivery.battingName}: ${delivery.runs} run${delivery.runs === 1 ? "" : "s"}${input.wicket ? `, ${input.wicket.kind}` : ""}`,
+        commentaryStatus: "PENDING",
         delivery: delivery as Prisma.InputJsonValue,
         score: { ...deliveryScore, state: next } as unknown as Prisma.InputJsonValue,
       },
@@ -122,10 +125,17 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
       inningsEnded: next.innings !== before.innings || Boolean(next.result),
     });
     const windowChanged = (!priorInOver && before.legalBalls % 6 === 0) || next.innings !== before.innings || Boolean(next.result);
-    return { ball: { seq, matchId, innings: before.innings, cycle: before.cycle, over: `${Math.floor(before.legalBalls / 6)}.${before.legalBalls % 6}`, delivery: delivery as unknown as Record<string, unknown>, score: deliveryScore, createdAt: row.createdAt }, predictionChanges, windowChanged };
+    if ((next.innings !== before.innings || Boolean(next.result)) && (applied.snapshot.legalBalls > 0)) {
+      await tx.inningsSummary.upsert({
+        where: { inningsId: inning.id }, update: {},
+        create: { inningsId: inning.id, content: "", highlights: [], status: "PENDING", facts: { runs: applied.snapshot.totalRuns, wickets: applied.snapshot.wickets, legalBalls: applied.snapshot.legalBalls, overs: `${Math.floor(applied.snapshot.legalBalls / 6)}.${applied.snapshot.legalBalls % 6}`, cycle: before.cycle, innings: before.innings, battingTeam: before.battingTeam } as Prisma.InputJsonValue },
+      });
+    }
+    return { ball: { seq, matchId, innings: before.innings, cycle: before.cycle, over: `${Math.floor(before.legalBalls / 6)}.${before.legalBalls % 6}`, delivery: delivery as unknown as Record<string, unknown>, score: deliveryScore, createdAt: row.createdAt, commentary: row.commentary, commentarySource: "fallback" as const }, predictionChanges, windowChanged };
   }, { timeout: 15_000 });
   if (!committed) return null;
   broadcastBall(committed.ball);
+  // Commentary is queued by the persistent worker after the ball has been committed and broadcast.
   if (committed.predictionChanges.locked) broadcastMatchEvent(matchId, { type: "prediction_locked", matchId, cycle: committed.ball.cycle, innings: committed.ball.innings, over: Number(committed.ball.over.split(".")[0]) + 1 });
   try {
     if (committed.windowChanged) {
