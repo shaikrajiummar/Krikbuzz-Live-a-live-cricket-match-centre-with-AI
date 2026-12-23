@@ -137,7 +137,10 @@ describe("fan prediction API and settlement", () => {
     const match = await fixture({ cycle: 2 });
     const ann = await createFan("Ann"); const bob = await createFan("Bob");
     for (const [fan, cycle] of [[ann, 2], [bob, 2], [ann, 1]] as const) {
-      const inning = await prisma.innings.create({ data: { matchId: match.id, cycle, number: 1, battingTeam: "IND" } });
+      const inning = await prisma.innings.upsert({
+        where: { matchId_cycle_number: { matchId: match.id, cycle, number: 1 } },
+        update: {}, create: { matchId: match.id, cycle, number: 1, battingTeam: "IND" },
+      });
       await prisma.prediction.create({ data: { userId: fan.id, inningsId: inning.id, overNumber: 1, bucket: "ZERO_TO_FIVE", status: "SETTLED", overRuns: 2, correct: true, points: 10 } });
     }
     const response = await request(app).get(`/api/matches/${match.id}/leaderboard`);
