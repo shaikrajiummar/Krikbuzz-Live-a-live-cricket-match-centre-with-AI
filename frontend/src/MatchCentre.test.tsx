@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import MatchCentre from "./MatchCentre";
 import PredictionsPanel from "./PredictionsPanel";
+import AiMatchPanel from "./AiMatchPanel";
 
 describe("live match centre shell", () => {
   it("renders a real loading state while match data is being fetched", () => {
@@ -25,5 +26,21 @@ describe("live match centre shell", () => {
     expect(html).toContain("FAN PREDICTIONS");
     expect(html).toContain("Loading leaderboard");
     expect(html).not.toContain("Submit prediction");
+  });
+
+  it("ships an installable manifest and keeps offline API caching public-only", async () => {
+    const manifest = JSON.parse(await readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8")) as { name: string; display: string };
+    const worker = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
+    expect(manifest.name).toBe("Krikbuzz Live");
+    expect(manifest.display).toBe("standalone");
+    expect(worker).toContain("/api/matches/demo/scorecard");
+    expect(worker).not.toContain("/api/auth");
+  });
+
+  it("renders accessible voice Ask controls and editable text inputs", () => {
+    const html = renderToStaticMarkup(<AiMatchPanel user={null} event={null} />);
+    expect(html).toContain('aria-label="Ask by voice"');
+    expect(html).toContain('id="match-question"');
+    expect(html).toContain("Question about the match");
   });
 });
