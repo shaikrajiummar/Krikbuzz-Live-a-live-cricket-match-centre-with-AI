@@ -53,8 +53,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:${{ github.token }}@localhost:5432/krikbuzz_ci
       DATABASE_URL_UNPOOLED: postgresql://postgres:${{ github.token }}@localhost:5432/krikbuzz_ci
-      JWT_SECRET: ${{ github.token }}
-      JWT_EXPIRES_IN: 1h
+      TEST_DATABASE_URL: postgresql://postgres:${{ github.token }}@localhost:5432/krikbuzz_ci
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

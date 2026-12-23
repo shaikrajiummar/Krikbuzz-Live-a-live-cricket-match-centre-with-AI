@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, CircleDot, ChevronDown, Wifi, WifiOff } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from './api'
+import PredictionsPanel from './PredictionsPanel'
 
 type User = { name: string; role: 'FAN' | 'ADMIN' } | null
 type Score = { cycle:number; innings:number; battingTeam:'IND'|'AUS'; runs:number; wickets:number; legalBalls:number; overs:string; currentRunRate:number; target:number|null; remainingBalls:number; requiredRuns:number|null; requiredRunRate:number; striker:{name:string;runs:number;balls:number;fours:number;sixes:number}|null; nonStriker:{name:string;runs:number;balls:number;fours:number;sixes:number}|null; bowler:{name:string;runs:number;balls:number;wickets:number}; extras:{wides:number;noBalls:number;byes:number;legByes:number}; result:{winner:string;margin:string}|null }
@@ -9,6 +10,7 @@ type Match = { id:string; format:string; status:string; sequence:number; teams:{
 type Ball = { type:'ball'; seq:number; matchId:string; innings:number; cycle:number; over:string; delivery:{kind:string;batter?:string;bowler?:string;batterRuns:number;runs:number;legal:boolean;extras:{wides:number;noBalls:number;byes:number;legByes:number};wicket:{kind:string}|null}; score:Score; createdAt:string }
 type InningsCard = { cycle:number; innings:number; battingTeam:string; runs:number; wickets:number; overs:string; extras:{wides:number;noBalls:number;byes:number;legByes:number}; batters:Array<{name:string;runs:number;balls:number;fours:number;sixes:number;out:boolean}>; bowlers:Array<{name:string;runs:number;balls:number;wickets:number}> }
 type SocketStatus = 'connecting'|'live'|'reconnecting'|'offline'
+type PredictionEvent = {type:'prediction_locked'|'prediction_window_open'|'leaderboard';matchId:string;cycle?:number;innings?:number;over?:number;leaderboard?:Array<{rank:number;name:string;totalPoints:number;totalSettledPredictions:number;correctPredictions:number}>}
 
 function deliveryText(ball: Ball) {
   const d=ball.delivery
@@ -29,6 +31,7 @@ export default function MatchCentre({user,logout}:{user:User;logout:()=>void}) {
   const [cardLoading,setCardLoading]=useState(false)
   const [cardOpen,setCardOpen]=useState(false)
   const [error,setError]=useState('')
+  const [predictionEvent,setPredictionEvent]=useState<PredictionEvent|null>(null)
   const lastSeq=useRef(0)
   const [reload,setReload]=useState(0)
 
@@ -68,8 +71,10 @@ export default function MatchCentre({user,logout}:{user:User;logout:()=>void}) {
       socket.onopen=()=>{attempt=0;setStatus('live')}
       socket.onmessage=(event)=>{
         try{
-          const message=JSON.parse(String(event.data)) as Ball|{type:'error';error:string}
+          const message=JSON.parse(String(event.data)) as Ball|PredictionEvent|{type:'error';error:string}
           if(message.type==='error'){setError(message.error);setStatus('offline');socket?.close();return}
+          if(message.type==='leaderboard'||message.type==='prediction_locked'||message.type==='prediction_window_open'){setPredictionEvent(message);return}
+          if(message.type!=='ball')return
           if(message.seq<=lastSeq.current)return
           lastSeq.current=message.seq
           setMatch(current=>current?{...current,sequence:message.seq,score:message.score}:current)
@@ -108,6 +113,7 @@ export default function MatchCentre({user,logout}:{user:User;logout:()=>void}) {
         {scorecards.length>0&&score.innings===2&&<div className="first-innings">First innings <b>{scorecards.find(c=>c.cycle===score.cycle&&c.innings===1)?.runs??0}/{scorecards.find(c=>c.cycle===score.cycle&&c.innings===1)?.wickets??0}</b></div>}
         <div className="centre-grid"><section className="match-panel"><div className="panel-title"><div><span className="panel-overline">AT THE CREASE</span><h2>Batters & bowler</h2></div><span className="panel-live"><i/> live</span></div><div className="stats-table"><div className="table-head"><span>BATTER</span><span>R</span><span>B</span><span>4s</span><span>6s</span></div>{[score.striker,score.nonStriker].filter(Boolean).map((b,i)=><div className={`table-row ${i===0?'on-strike':''}`} key={b!.name}><span>{i===0&&<b className="strike-mark">●</b>}{b!.name}</span><b>{b!.runs}</b><span>{b!.balls}</span><span>{b!.fours}</span><span>{b!.sixes}</span></div>)}{!score.striker&&!score.nonStriker&&<div className="empty-inline">No batters at the crease</div>}</div><div className="bowler-line"><div><span className="panel-overline">BOWLING</span><b>{score.bowler.name}</b></div><span>{score.bowler.wickets}/{score.bowler.runs}</span><small>{Math.floor(score.bowler.balls/6)}.{score.bowler.balls%6} ov</small></div><div className="extras-line">EXTRAS <b>{score.extras.wides+score.extras.noBalls+score.extras.byes+score.extras.legByes}</b><span>Wd {score.extras.wides} · Nb {score.extras.noBalls} · B {score.extras.byes} · Lb {score.extras.legByes}</span></div></section>
           <section className="match-panel delivery-panel"><div className="panel-title"><div><span className="panel-overline">LIVE COMMENTARY</span><h2>Ball by ball</h2></div><span className="seq-label">SEQ {match.sequence}</span></div>{balls.length===0?<div className="empty-feed">Waiting for the first simulated delivery.</div>:<><div className="recent-strip" aria-label="Recent deliveries">{balls.slice(-12).map(b=><span key={b.seq} className={`ball-chip ${b.delivery.wicket?'wicket':''} ${b.delivery.runs===4||b.delivery.runs===6?'boundary':''}`} title={`Sequence ${b.seq}`}>{deliveryText(b)}</span>)}</div><ol className="ball-feed">{[...balls].reverse().map(ball=><li key={ball.seq}><span className="feed-over">{ball.over}</span><span className={`feed-outcome ${ball.delivery.wicket?'wicket':''}`}>{deliveryText(ball)}</span><span className="feed-text">{ball.delivery.wicket?`${ball.delivery.batter??'Batter'} out (${ball.delivery.wicket.kind})`:ball.delivery.kind==='ball'?`${ball.delivery.batter??'Batter'} · ${ball.delivery.batterRuns} run${ball.delivery.batterRuns===1?'':'s'}`:`${ball.delivery.kind} · ${ball.delivery.runs} run${ball.delivery.runs===1?'':'s'}`}</span><small>#{ball.seq}</small></li>)}</ol></>}</section></div>
+        <PredictionsPanel user={user} event={predictionEvent}/>
         <section className="scorecard-section"><button className="scorecard-toggle" onClick={()=>void showScorecard()} aria-expanded={cardOpen}>Detailed scorecard <ChevronDown size={18} className={cardOpen?'rotated':''}/></button>{cardOpen&&<div className="scorecard-content">{cardLoading?<div className="empty-inline">Loading scorecard…</div>:scorecards.length===0?<div className="empty-inline">No completed innings yet.</div>:scorecards.map(card=><article className="innings-card" key={`${card.cycle}-${card.innings}`}><h3>Cycle {card.cycle} · Innings {card.innings} · {card.battingTeam==='IND'?'India':'Australia'} {card.runs}/{card.wickets} <small>{card.overs} ov</small></h3><div className="scorecard-columns"><div><div className="table-head scorecard-head"><span>BATTER</span><span>R</span><span>B</span><span>4s</span><span>6s</span></div>{card.batters.length?card.batters.map(b=><div className="table-row" key={b.name}><span>{b.name}{b.out?' · out':' · not out'}</span><b>{b.runs}</b><span>{b.balls}</span><span>{b.fours}</span><span>{b.sixes}</span></div>):<div className="empty-inline">No deliveries recorded.</div>}</div><div><div className="table-head bowl-head"><span>BOWLER</span><span>O</span><span>R</span><span>W</span></div>{card.bowlers.map(b=><div className="table-row bowl-row" key={b.name}><span>{b.name}</span><span>{Math.floor(b.balls/6)}.{b.balls%6}</span><span>{b.runs}</span><b>{b.wickets}</b></div>)}</div></div></article>)}</div>}</section>
         <footer className="match-footer">KRIKBUZZ LIVE <span>Seq {match.sequence} · scores from the match server</span></footer>
       </>}

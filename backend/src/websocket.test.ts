@@ -85,4 +85,30 @@ describe("match WebSocket", () => {
     expect(JSON.parse(seqError)).toMatchObject({ type: "error", status: 400 });
     invalidSince.terminate();
   });
+
+  it("sends prediction refresh events without advancing the ball replay cursor", async () => {
+    const rows = new Map<number, WebSocketBall>();
+    const storage: ReplayStorage = {
+      getSequence: async () => Math.max(0, ...rows.keys()),
+      listAfter: async (_id, since, through, limit) => [...rows.values()].filter((item) => item.seq > since && item.seq <= through).slice(0, limit),
+      getSnapshot: async () => [{ type: "prediction_window_open", cycle: 1, innings: 1, over: 1 }, { type: "leaderboard", cycle: 1, leaderboard: [] }],
+    };
+    const url = await start(storage); const socket = connect(url, 0);
+    const events: Array<{ type: string; seq?: number }> = [];
+    socket.on("message", (raw) => events.push(JSON.parse(raw.toString()) as { type: string; seq?: number }));
+    await open(socket);
+    await new Promise<void>((resolve) => {
+      const timer = setInterval(() => { if (events.some((event) => event.type === "leaderboard")) { clearInterval(timer); resolve(); } }, 5);
+    });
+    expect(events.map((event) => event.type)).toEqual(["prediction_window_open", "leaderboard"]);
+    hubs.at(-1)!.broadcastEvent("demo", { type: "prediction_locked", cycle: 1, innings: 1, over: 1 });
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    rows.set(1, ball(1)); hubs.at(-1)!.broadcast(rows.get(1)!);
+    await new Promise<void>((resolve) => {
+      const timer = setInterval(() => { if (events.some((event) => event.type === "ball")) { clearInterval(timer); resolve(); } }, 5);
+    });
+    expect(events.filter((event) => event.type === "ball").map((event) => event.seq)).toEqual([1]);
+    expect(events.map((event) => event.type)).toContain("prediction_locked");
+    socket.close();
+  });
 });

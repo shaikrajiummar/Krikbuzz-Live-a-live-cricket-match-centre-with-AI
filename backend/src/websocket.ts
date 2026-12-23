@@ -2,12 +2,14 @@ import type { Server, IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { prisma } from "./db.js";
+import { currentPredictionWindow, getLeaderboard } from "./predictions.js";
 import type { CommittedBall } from "./simulator.js";
 
 export type WebSocketBall = CommittedBall;
 export interface ReplayStorage {
   getSequence(matchId: string): Promise<number | null>;
   listAfter(matchId: string, since: number, through: number, limit: number): Promise<WebSocketBall[]>;
+  getSnapshot?(matchId: string): Promise<Record<string, unknown>[]>;
 }
 interface Subscription {
   socket: WebSocket;
@@ -50,6 +52,13 @@ function databaseStorage(): ReplayStorage {
         delete score.state;
         return { seq: row.seq, matchId: row.matchId, innings: row.innings.number, cycle: row.innings.cycle, over: `${row.overNumber}.${row.ballInOver}`, delivery: row.delivery as Record<string, unknown>, score: score as unknown as CommittedBall["score"], createdAt: row.createdAt };
       });
+    },
+    async getSnapshot(matchId) {
+      const [window, leaderboard] = await Promise.all([currentPredictionWindow(matchId), getLeaderboard(matchId)]);
+      return [
+        { type: "prediction_window_open", matchId, ...window },
+        { type: "leaderboard", ...leaderboard },
+      ];
     },
   };
 }
@@ -136,6 +145,9 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
         for (const ball of events) if (ball.seq > sub.lastSeq) sub.pending.set(ball.seq, ball);
         await drain(sub);
       }
+      for (const event of await storage.getSnapshot?.(sub.matchId) ?? []) {
+        if (!sub.closed && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+      }
       sub.replaying = false;
       await drain(sub);
     })().catch(() => { closeWithError(socket, 500, "Unable to replay deliveries"); remove(sub); });
@@ -149,11 +161,17 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
         else { sub.pending.set(ball.seq, ball); void drain(sub); }
       }
     },
+    broadcastEvent(matchId: string, event: Record<string, unknown>) {
+      for (const sub of subscriptions.get(matchId) ?? []) {
+        if (!sub.closed && sub.socket.readyState === WebSocket.OPEN) sub.socket.send(JSON.stringify(event));
+      }
+    },
     close() { clearInterval(heartbeat); server.off("upgrade", upgrade); for (const peers of subscriptions.values()) for (const sub of peers) sub.socket.close(1001, "Server closing"); wss.close(); },
   };
   activeHub = hub;
   return hub;
 }
 
-let activeHub: { broadcast: (ball: WebSocketBall) => void } | null = null;
+let activeHub: { broadcast: (ball: WebSocketBall) => void; broadcastEvent: (matchId: string, event: Record<string, unknown>) => void } | null = null;
 export function broadcastBall(ball: WebSocketBall) { activeHub?.broadcast(ball); }
+export function broadcastMatchEvent(matchId: string, event: Record<string, unknown>) { activeHub?.broadcastEvent(matchId, event); }

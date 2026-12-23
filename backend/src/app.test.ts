@@ -8,6 +8,11 @@ describe("health and auth contracts", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: "ok" });
   });
+  it("returns 400 for malformed JSON request bodies", async () => {
+    const response = await request(app).post("/api/matches/demo/predictions").set("Content-Type", "application/json").send("{");
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "Invalid request body" });
+  });
   it("rejects invalid signup input", async () => {
     const response = await request(app).post("/api/auth/signup").send({ email: "bad", password: "short" });
     expect(response.status).toBe(400);

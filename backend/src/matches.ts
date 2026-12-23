@@ -4,10 +4,15 @@ import { prisma } from "./db.js";
 import { authenticate, requireRole } from "./auth.js";
 import { initialInnings, scoreView, teamsFromJson } from "./scoring.js";
 import { recoverState, simulateDelivery } from "./simulator.js";
+import { PredictionError, getLeaderboard, personalPredictionStatus, predictionBodySchema, submitPrediction } from "./predictions.js";
 
 const idSchema = z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/);
 const sendError = (res: Response, status: number, error: string) => res.status(status).json({ error });
 const handle = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => { void fn(req, res).catch(next); };
+const predictionHandle = (fn: (req: Request, res: Response) => Promise<unknown>) => handle(async (req, res) => {
+  try { return await fn(req, res); }
+  catch (error) { if (error instanceof PredictionError) return sendError(res, error.status, error.message); throw error; }
+});
 
 async function readMatch(id: string) {
   const match = await prisma.match.findUnique({ where: { id } });
@@ -32,6 +37,32 @@ matchesRouter.get("/", handle(async (_req, res) => {
     const state = recoverState(match.state) ?? initialInnings(teams);
     return { id: match.id, format: match.format, status: match.status, sequence: match.sequence, teams: match.teams, score: scoreView(state), createdAt: match.createdAt };
   }) });
+}));
+
+matchesRouter.get("/:id/leaderboard", predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  return res.json(await getLeaderboard(id.data));
+}));
+
+matchesRouter.post("/:id/predictions", authenticate, requireRole("FAN"), predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const body = predictionBodySchema.safeParse(req.body);
+  if (!body.success) return sendError(res, 400, "Prediction must include innings, a one-based over from 1 to 20, and bucket 0-5, 6-10, or 11+");
+  const userId = (req as Request & { user?: { id: string } }).user?.id;
+  if (!userId) return sendError(res, 401, "Authentication required");
+  const prediction = await submitPrediction(id.data, userId, body.data);
+  const bucket = prediction.bucket === "ZERO_TO_FIVE" ? "0-5" : prediction.bucket === "SIX_TO_TEN" ? "6-10" : "11+";
+  return res.status(201).json({ prediction: { ...prediction, bucket } });
+}));
+
+matchesRouter.get("/:id/predictions", authenticate, requireRole("FAN"), predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const userId = (req as Request & { user?: { id: string } }).user?.id;
+  if (!userId) return sendError(res, 401, "Authentication required");
+  return res.json(await personalPredictionStatus(id.data, userId));
 }));
 
 matchesRouter.get("/:id/balls", handle(async (req, res) => {
@@ -96,7 +127,5 @@ matchesRouter.post("/:id/simulate", authenticate, requireRole("ADMIN"), handle(a
   if (!id.success) return sendError(res, 400, "Invalid match ID");
   const ball = await simulateDelivery(id.data);
   if (!ball) return sendError(res, 404, "Match not found");
-  const { broadcastBall } = await import("./websocket.js");
-  broadcastBall(ball);
   return res.status(201).json({ ball });
 }));

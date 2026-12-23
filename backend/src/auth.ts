@@ -51,7 +51,7 @@ export function authenticate(req: AuthRequest, res: Response, next: NextFunction
   }
 }
 
-export function requireRole(role: "ADMIN") {
+export function requireRole(role: "ADMIN" | "FAN") {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (req.user?.role !== role) return res.status(403).json({ error: "Insufficient role" });
     return next();

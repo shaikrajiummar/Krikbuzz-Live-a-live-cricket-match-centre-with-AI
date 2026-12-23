@@ -18,6 +18,19 @@ enum MatchStatus {
   COMPLETED
 }
 
+enum PredictionBucket {
+  ZERO_TO_FIVE @map("0-5")
+  SIX_TO_TEN   @map("6-10")
+  ELEVEN_PLUS  @map("11+")
+}
+
+enum PredictionStatus {
+  OPEN
+  LOCKED
+  SETTLED
+  VOID
+}
+
 model User {
   id           String        @id @default(cuid())
   email        String        @unique
@@ -86,12 +99,18 @@ model Prediction {
   userId     String
   inningsId  String
   overNumber Int
-  predictedRuns Int
+  predictedRuns Int @default(0)
+  bucket     PredictionBucket
+  status     PredictionStatus @default(OPEN)
+  overRuns   Int?
+  correct    Boolean?
   points     Int      @default(0)
+  settledAt  DateTime?
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   innings    Innings  @relation(fields: [inningsId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
   @@unique([userId, inningsId, overNumber])
+  @@index([inningsId, status, overNumber])
   @@index([inningsId, points])
 }
 
