@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "./generated/prisma/client.js";
 import { prisma } from "./db.js";
 import { applyDelivery, applyDeliveryDetailed, initialInnings, nextCycleState, scoreView, teamsFromJson, type DeliveryInput, type InningsState, type MatchTeams } from "./scoring.js";
+import { lockAndSettleOver, currentPredictionWindow, getLeaderboard } from "./predictions.js";
+import { broadcastBall, broadcastMatchEvent } from "./websocket.js";
 
 export interface CommittedBall {
   seq: number;
@@ -57,8 +59,8 @@ function deliveryJson(input: DeliveryInput, before: InningsState, teams: MatchTe
   return { kind: input.kind, batter: striker, bowler: before.bowler, batterRuns: input.batterRuns, extraRuns: input.extraRuns, runs, extras, legal, wicket: input.wicket ?? null, battingTeam: before.battingTeam, battingName: teams[before.battingTeam].name };
 }
 
-export async function simulateDelivery(matchId = "demo", scheduledOwner?: string): Promise<CommittedBall | null> {
-  return prisma.$transaction(async (tx) => {
+export async function simulateDelivery(matchId = "demo", scheduledOwner?: string, forcedDelivery?: DeliveryInput): Promise<CommittedBall | null> {
+  const committed = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "Match" WHERE "id" = ${matchId} FOR UPDATE`;
     const match = await tx.match.findUnique({ where: { id: matchId } });
     if (!match) return null;
@@ -86,7 +88,7 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
     }
     state = nextCycleState(state, teams);
 
-    const input = chooseDelivery(state);
+    const input = forcedDelivery ?? chooseDelivery(state);
     const before = state;
     const applied = applyDeliveryDetailed(before, input, teams);
     const next = applied.state;
@@ -98,6 +100,7 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
       create: { matchId, cycle: before.cycle, number: before.innings, battingTeam: before.battingTeam },
     });
     const delivery = deliveryJson(input, before, teams);
+    const priorInOver = await tx.ball.findFirst({ where: { inningsId: inning.id, overNumber: Math.floor(before.legalBalls / 6) }, select: { id: true } });
     const row = await tx.ball.create({
       data: {
         matchId, inningsId: inning.id, seq, overNumber: Math.floor(before.legalBalls / 6),
@@ -112,11 +115,29 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
     });
     const lease = scheduledOwner ? { simulatorOwner: scheduledOwner, simulatorLeaseUntil: new Date(now.getTime() + 8_000) } : {};
     await tx.match.update({ where: { id: matchId }, data: { sequence: seq, state: next as unknown as Prisma.InputJsonValue, status: next.result ? "COMPLETED" : "LIVE", ...lease } });
-    return { seq, matchId, innings: before.innings, cycle: before.cycle, over: `${Math.floor(before.legalBalls / 6)}.${before.legalBalls % 6}`, delivery: delivery as unknown as Record<string, unknown>, score: deliveryScore, createdAt: row.createdAt };
+    const overNumber = Math.floor(before.legalBalls / 6) + 1;
+    const predictionChanges = await lockAndSettleOver(tx, {
+      matchId, inningsId: inning.id, cycle: before.cycle, innings: before.innings, over: overNumber,
+      complete: applied.snapshot.legalBalls > before.legalBalls && applied.snapshot.legalBalls % 6 === 0,
+      inningsEnded: next.innings !== before.innings || Boolean(next.result),
+    });
+    const windowChanged = (!priorInOver && before.legalBalls % 6 === 0) || next.innings !== before.innings || Boolean(next.result);
+    return { ball: { seq, matchId, innings: before.innings, cycle: before.cycle, over: `${Math.floor(before.legalBalls / 6)}.${before.legalBalls % 6}`, delivery: delivery as unknown as Record<string, unknown>, score: deliveryScore, createdAt: row.createdAt }, predictionChanges, windowChanged };
   }, { timeout: 15_000 });
+  if (!committed) return null;
+  broadcastBall(committed.ball);
+  if (committed.predictionChanges.locked) broadcastMatchEvent(matchId, { type: "prediction_locked", matchId, cycle: committed.ball.cycle, innings: committed.ball.innings, over: Number(committed.ball.over.split(".")[0]) + 1 });
+  try {
+    if (committed.windowChanged) {
+      const window = await currentPredictionWindow(matchId);
+      broadcastMatchEvent(matchId, { type: "prediction_window_open", matchId, ...window });
+    }
+    if (committed.predictionChanges.complete) broadcastMatchEvent(matchId, { type: "leaderboard", ...await getLeaderboard(matchId) });
+  } catch { console.error("Prediction state refresh failed after delivery commit"); }
+  return committed.ball;
 }
 
-export function startDemoSimulator(onBall: (ball: CommittedBall) => void) {
+export function startDemoSimulator() {
   let active = false;
   let stopped = false;
   const owner = randomUUID();
@@ -124,7 +145,7 @@ export function startDemoSimulator(onBall: (ball: CommittedBall) => void) {
   const timer = setInterval(() => {
     if (active || stopped) return;
     active = true;
-    void simulateDelivery("demo", owner).then((ball) => { if (ball) onBall(ball); }).catch(() => console.error("Demo simulator tick failed")).finally(() => { active = false; });
+    void simulateDelivery("demo", owner).catch(() => console.error("Demo simulator tick failed")).finally(() => { active = false; });
   }, 2_000);
   timer.unref();
   return () => { stopped = true; clearInterval(timer); };

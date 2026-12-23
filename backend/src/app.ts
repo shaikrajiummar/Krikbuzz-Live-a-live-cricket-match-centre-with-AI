@@ -17,5 +17,6 @@ app.use((_req, res) => res.status(404).json({ error: "Not found" }));
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   void _next;
   console.error("Request failed");
-  res.status(500).json({ error: "Internal server error" });
+  const status = typeof error === "object" && error !== null && "status" in error && error.status === 400 ? 400 : 500;
+  res.status(status).json({ error: status === 400 ? "Invalid request body" : "Internal server error" });
 });

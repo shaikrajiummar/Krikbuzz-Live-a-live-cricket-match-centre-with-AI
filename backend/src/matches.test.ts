@@ -5,11 +5,10 @@ import { app } from "./app.js";
 import { prisma } from "./db.js";
 import { simulateDelivery } from "./simulator.js";
 
-const databaseAvailable = Boolean(process.env.DATABASE_URL);
 const adminToken = () => jwt.sign({ sub: "phase2-test-admin", role: "ADMIN" }, process.env.JWT_SECRET!);
 const fanToken = () => jwt.sign({ sub: "phase2-test-fan", role: "FAN" }, process.env.JWT_SECRET!);
 
-describe.skipIf(!databaseAvailable)("live match REST contracts on PostgreSQL", () => {
+describe("live match REST contracts on isolated PostgreSQL", () => {
   it("returns demo match, ordered ball replay, and scorecard", async () => {
     const match = await request(app).get("/api/matches/demo");
     expect(match.status).toBe(200);
