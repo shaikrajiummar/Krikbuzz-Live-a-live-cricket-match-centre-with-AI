@@ -57,7 +57,7 @@ export default function PredictionsPanel({ user, event }: { user: Fan; event: Ev
       : prediction?.status === 'SETTLED' ? `${prediction.correct ? 'Correct' : 'Settled'} · ${prediction.points} points`
         : prediction?.status === 'VOID' ? 'Voided · incomplete over' : null
 
-  return <section className="prediction-layout" aria-label="Fan predictions and leaderboard">
+  return <section className="prediction-layout" id="predictions" aria-label="Fan predictions and leaderboard">
     <article className="match-panel prediction-panel">
       <div className="panel-title"><div><span className="panel-overline">FAN PREDICTIONS</span><h2>Predict the over</h2></div></div>
       {loading ? <div className="empty-inline" role="status">Loading prediction window…</div> : error && !personal ? <div className="prediction-error" role="alert">{error}</div> : !user ? <div className="prediction-login">Sign in to make a prediction.<a href="/login">Sign in</a></div> : personal && <>
@@ -76,7 +76,7 @@ export default function PredictionsPanel({ user, event }: { user: Fan; event: Ev
       </>}
     </article>
 
-    <article className="match-panel leaderboard-panel">
+    <article className="match-panel leaderboard-panel" id="leaderboard">
       <div className="panel-title"><div><span className="panel-overline">CURRENT CYCLE</span><h2>Leaderboard</h2></div></div>
       {loading ? <div className="empty-inline" role="status">Loading leaderboard…</div> : leaderboard.length === 0 ? <div className="empty-inline">No settled predictions yet. Be first to play.</div> : <ol className="leaderboard-list">{leaderboard.map(row => <li key={`${row.rank}-${row.name}`}><b className="leader-rank">{row.rank}</b><span className="leader-name">{row.name}{user?.name === row.name && <small>YOU</small>}</span><span className="leader-points">{row.totalPoints}<small> pts · {row.correctPredictions}/{row.totalSettledPredictions} correct</small></span></li>)}</ol>}
     </article>
