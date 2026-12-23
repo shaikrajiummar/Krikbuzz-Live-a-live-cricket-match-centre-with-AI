@@ -50,14 +50,16 @@ function databaseStorage(): ReplayStorage {
         const saved = (row.score && typeof row.score === "object" ? row.score : {}) as Record<string, unknown>;
         const score = { ...saved };
         delete score.state;
-        return { seq: row.seq, matchId: row.matchId, innings: row.innings.number, cycle: row.innings.cycle, over: `${row.overNumber}.${row.ballInOver}`, delivery: row.delivery as Record<string, unknown>, score: score as unknown as CommittedBall["score"], createdAt: row.createdAt };
+        return { seq: row.seq, matchId: row.matchId, innings: row.innings.number, cycle: row.innings.cycle, over: `${row.overNumber}.${row.ballInOver}`, delivery: row.delivery as Record<string, unknown>, score: score as unknown as CommittedBall["score"], commentary: row.commentary, commentarySource: row.commentaryStatus === "AI" ? "ai" as const : "fallback" as const, createdAt: row.createdAt };
       });
     },
     async getSnapshot(matchId) {
-      const [window, leaderboard] = await Promise.all([currentPredictionWindow(matchId), getLeaderboard(matchId)]);
+      const [window, leaderboard, chat, summaries] = await Promise.all([currentPredictionWindow(matchId), getLeaderboard(matchId), prisma.chatMessage.findMany({ where: { matchId }, include: { user: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 50 }), prisma.inningsSummary.findMany({ where: { innings: { matchId } }, include: { innings: true }, orderBy: { createdAt: "desc" } })]);
       return [
         { type: "prediction_window_open", matchId, ...window },
         { type: "leaderboard", ...leaderboard },
+        ...chat.reverse().map((row) => ({ type: "chat_message", message: { id: row.id, matchId, userId: row.userId, name: row.user.name, text: row.body, createdAt: row.createdAt } })),
+        ...summaries.map((row) => ({ type: "innings_summary", matchId, cycle: row.innings.cycle, innings: row.innings.number, summary: row.content, highlights: row.highlights, source: row.status.toLowerCase() })),
       ];
     },
   };
