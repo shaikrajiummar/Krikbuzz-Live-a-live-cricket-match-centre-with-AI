@@ -1,198 +1,113 @@
-﻿# Krikbuzz Live: End-to-End Project Guide
+# Krikbuzz Live — Project Guide
 
-## 1. What the project does
+## Purpose
 
-Krikbuzz Live is a single-instance cricket match centre for a continuously simulated India vs Australia T20 match. The application has two user experiences:
+Krikbuzz Live is a mobile-first cricket match centre with a React frontend, Express API, PostgreSQL storage, WebSocket updates, authentication, chat, Ask the Match, predictions for matches with validated deliveries, and AI services.
 
-- **Fans** discover matches, follow the live score and scorecard, read commentary, predict an over total, view standings, chat and ask questions about the match.
-- **Administrators** monitor service health, create non-demo matches, enter manual deliveries for those matches, find users, change roles and review or remove approved chat messages.
+The customer match list contains provider-backed real matches only. The backend also keeps the `demo` India–Australia simulator for assignment contracts and automated tests; it is not returned by `GET /api/matches`. The direct `/matches/demo` route still exists for compatibility.
 
-The exact demo match ID is `demo`. Its match sequence is stored in PostgreSQL and continues increasing across innings and match cycles.
+### Current real-data limit
 
-## 2. Main technologies and repository map
+SportScore’s documented API provides live and scheduled match snapshots, innings totals, results and some scorecards. Its docs say ball-by-ball data is available only for some matches; the current integration and sampled live match details do not expose a validated delivery stream. It has no push feed. The backend polls centrally and sends changed snapshots as `score_update` WebSocket events.
+
+Without validated real deliveries, the app does not generate real-match ball commentary or settle real-match over predictions from guessed totals. Those sections remain visible with an explanation. AI snapshot updates and per-innings summaries are separate from delivery commentary and use provider scorecard facts. SportScore attribution links appear wherever its data is displayed.
+
+## Stack and layout
 
 - `frontend/`: React, Vite, TypeScript, Tailwind CSS, React Router and Lucide React.
-- `backend/`: Node.js, Express, TypeScript, Prisma, PostgreSQL, `ws`, JWT, Argon2id and Zod.
-- `backend/prisma/schema.prisma`: persistent data model.
-- `backend/prisma/migrations/`: additive database migrations.
-- `backend/prisma/seed.ts`: idempotent demo-match and optional administrator provisioning.
-- `backend/src/scoring.ts`: deterministic cricket rules and score calculations.
-- `backend/src/simulator.ts`: demo simulation, delivery persistence and state recovery.
-- `backend/src/predictions.ts`: prediction windows, settlement and leaderboard data.
-- `backend/src/websocket.ts`: live event delivery, reconnect replay and heartbeat cleanup.
-- `backend/src/ai.ts`, `commentary.ts`, `ai-features.ts`: shared Gemini boundary and AI-related workers/features.
-- `backend/src/app.ts`, `matches.ts`, `admin.ts`, `auth.ts`: HTTP application, match APIs, admin APIs and authentication.
-- `frontend/src/App.tsx`, `MatchCentre.tsx`, `AdminDashboard.tsx`: routes and primary user screens.
+- `backend/`: Node.js, Express, TypeScript, Prisma 7, PostgreSQL, `ws`, JWT, Argon2id, Zod and the Gemini/Groq SDKs.
+- `backend/prisma/`: schema, additive migrations and idempotent seed.
+- `backend/src/scoring.ts`: cricket scoring and innings state transitions.
+- `backend/src/simulator.ts`: persistent demo deliveries and restart recovery.
+- `backend/src/predictions.ts`: eligible over windows, locking, settlement and leaderboard.
+- `backend/src/sportscore.ts`: shared provider polling, caching window, request budget and external snapshot persistence.
+- `backend/src/ai.ts` and `ai-features.ts`: provider selection/failover, grounded Ask, moderation and AI summaries.
+- `backend/src/websocket.ts`: delivery replay, live fanout and non-ball events.
+- `frontend/src/App.tsx`, `MatchCentre.tsx`, `AdminDashboard.tsx`: fan routes, match centre and independent admin dashboard.
 
-The backend runs as one Node process. It owns HTTP, WebSocket connections and background workers. PostgreSQL is the shared persistent source for match data. The in-memory chat limiter and WebSocket hub assume one backend instance.
+The application is a single backend process. It owns the simulator, provider polling and WebSocket hub. Chat rate limiting and fanout are in memory and are single-instance features.
 
-## 3. Application startup
+## Data and behavior
 
-When the backend starts, it loads environment values from `backend/.env`, opens the Prisma PostgreSQL connection and reports whether the database responds to `SELECT 1`. In development, the backend environment file takes precedence over inherited shell values. In test and production, explicitly provided process environment values take precedence. The startup log reports the Gemini model and configuration source, never the key.
+### Main database records
 
-The server then starts:
-
-1. The HTTP API and WebSocket upgrade handler.
-2. The demo simulator, which ensures match `demo` exists and ticks approximately every two seconds.
-3. The commentary worker, which finds pending deliveries and batches commentary work.
-4. The innings-summary worker, which processes completed-innings summaries.
-
-Each worker is independent from live scoring. A Gemini outage does not stop the simulator from committing a delivery.
-
-## 4. Database model
-
-Prisma stores these main records:
-
-| Model | Purpose |
+| Model | Stored data |
 | --- | --- |
-| `User` | Email, Argon2id password hash, display name and `FAN` or `ADMIN` role. Email is unique. |
-| `Match` | Match ID, format, status, JSON team/player configuration, current JSON score state and persistent sequence counter. |
-| `Innings` | Match, cycle, innings number and batting side. Match/cycle/innings is unique. |
-| `Ball` | One delivery, its match sequence, innings, over position, legality, runs, extras, wicket, score snapshot and commentary status. Match ID plus sequence is unique. |
-| `Prediction` | Fan choice for a specific innings and over, settlement state, actual over runs, correctness and points. User/innings/over is unique. |
-| `ChatMessage` | Approved plain-text message, user, match and timestamp. Rejected messages are never saved. |
-| `InningsSummary` | Verified innings facts, summary text, exactly three highlights and processing state. One row per innings. |
+| `User` | Unique email, Argon2id password hash, name and `FAN`/`ADMIN` role. |
+| `Match` | Match source/status, JSON teams and players, simulator state or external score snapshot, provider ID and sync time. |
+| `Innings` | Match, cycle, innings number and batting team. |
+| `Ball` | Delivery data, legal-ball position, unique increasing match sequence, score snapshot and commentary state. |
+| `Prediction` | User choice, innings/over, lifecycle status, actual over runs and points. Unique per user/innings/over. |
+| `ChatMessage` | Approved plain-text message, author, match and timestamp. Rejected chat is not persisted. |
+| `InningsSummary` | Simulator innings facts, summary, three highlights and processing status. |
 
-Team and player configuration is JSON on `Match`. Match state is also stored as JSON so the simulator can resume after a restart. Each `Ball` stores a score snapshot, allowing history and replay to use committed data.
+Team/player setup and provider snapshots use JSON. External score snapshots do not create `Ball` rows. Snapshot AI updates are stored inside the external `Match` JSON and are not part of the ball replay sequence.
 
-Use migrations to evolve the schema. Never reset or drop production data. Run the seed as an upsert; it does not reset match history.
+### Simulated scoring flow
 
-## 5. Delivery scoring and persistence flow
+The demo simulator and admin manual-delivery operation share the scoring engine. A transaction locks the match, validates a delivery, updates batter/bowler/team totals and innings state, assigns the next sequence, saves the score, and locks/settles eligible predictions. A ball is broadcast only after commit. Wides and no-balls are illegal; byes and leg-byes add team extras; only legal deliveries advance the over. Six legal deliveries complete an over. Match sequence numbers continue across demo cycles.
 
-1. The simulator selects a legal or illegal delivery outcome. Manual admin deliveries use the same scoring path.
-2. `scoring.ts` validates the delivery kind, batter runs, extras and wicket combination. Wides and no-balls do not count as legal balls. Byes and leg-byes add team extras without adding batter runs.
-3. The simulator opens a Prisma transaction and locks the match row. This prevents overlapping simulation/manual operations from calculating from the same old score.
-4. The scoring engine updates runs, wickets, legal balls, batter/bowler lines, extras, strike and innings state. Six legal balls complete an over. Innings completion, target chase and match-cycle transitions use the same deterministic state machine.
-5. The transaction inserts the delivery with the next integer match sequence, saves the updated match state and applies prediction lock/settlement updates.
-6. Only after commit does the backend broadcast the ball. AI commentary work is scheduled separately and cannot delay the score commit or ball broadcast.
+### Real provider flow
 
-The score API and scorecard derive from stored state and deliveries. They do not use hardcoded live scores.
+The backend calls SportScore centrally rather than per fan. It imports `/api/v1/cricket/live/`, date-based fixtures and selected live match details, then upserts by provider match ID. Request usage, last sync and provider errors are visible to admins. The public frontend only displays matches with source `EXTERNAL` from the list endpoint.
 
-## 6. Live updates and reconnect replay
+Real data currently supports scores, status, innings scorecards, team/player figures, match chat and grounded Ask answers where the requested statistic exists. Provider changes are broadcast as `score_update`. The integration does not normalize occasional/unstructured ball snippets into deliveries. As a result, real prediction submission returns HTTP 409, personal prediction status says unavailable, and leaderboards explain why they cannot settle. No runs are estimated from two score snapshots.
 
-The browser connects to `/ws` with a match ID and the last ball sequence it has applied. The backend:
+When an imported snapshot changes, background AI can create a separate update and three highlights, plus a summary with three highlights for each supplied scorecard innings. Numeric facts are checked against that snapshot. The result is persisted and broadcast as `snapshot_ai_update`. It is explicitly labelled snapshot-based, not ball commentary. Normal simulator delivery commentary continues to attach to its persisted delivery.
 
-1. Validates the match and sequence cursor.
-2. Reads every stored ball after that cursor in ascending sequence order.
-3. Buffers new committed balls while replay is running.
-4. Sends replayed balls first, then drains buffered live balls, suppressing duplicate or old sequences and detecting gaps.
-5. Sends non-ball events such as chat, commentary, prediction updates and summaries without changing the ball replay cursor.
+## Authentication and roles
 
-Heartbeat pings detect dead sockets; close/error paths remove client subscriptions. The client reconnects with its last accepted ball sequence, so missed deliveries are recovered from PostgreSQL rather than guessed locally.
+`POST /api/auth/signup` validates input, hashes the password with Argon2id and always creates a fan. `POST /api/auth/login` verifies credentials and returns `{token,user}`. Protected requests use `Authorization: Bearer <token>`. Server role checks read the current account role; frontend route protection is only a navigation aid.
 
-## 7. Authentication and access control
+To provision an admin, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env` and run the seed. There is no default admin password. The admin interface is under `/admin`; the last administrator cannot be demoted.
 
-Signup validates name/email/password, hashes the password with Argon2id and always creates a `FAN`. Login verifies the hash and returns a signed Bearer JWT plus the user record. The JWT secret is backend-only and must be at least 32 characters.
+## Fan and admin features
 
-The frontend stores the token and user in browser local storage and attaches the token to authenticated API requests. The backend verifies the token on every protected operation. Role guards also reload the current database role, so an outdated JWT role cannot preserve access after a role change.
+Fan routes: `/`, `/matches/:id`, `/login`, `/signup`, `/profile`.
 
-- Fans can submit predictions, view their prediction history/status and send chat messages.
-- Only administrators can access `/api/admin/*`, the manual simulation API and admin management operations.
-- An administrator cannot change their own role through the management control, and the last administrator cannot be demoted.
+The match centre has Overview, Scorecard, Commentary, Predictions, Leaderboard, Fan Chat and Ask the Match navigation. Provider scorecards show player runs, balls, boundaries and bowling figures when supplied. Snapshot-only matches clearly explain that delivery features are unavailable. Chat uses moderation before save and broadcast; if providers cannot decide, chat fails closed. Ask classifies a question and formats numerical answers from stored match data rather than allowing AI-generated SQL.
 
-To provision an administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env` and run the idempotent seed. There is no built-in default password.
+Admin routes: `/admin`, `/admin/matches`, `/admin/matches/:id`, `/admin/users`, `/admin/moderation`, `/admin/system`. Admins can inspect database, AI and provider health, create simulated matches, submit manual deliveries through the shared scoring pipeline, search users, manage roles, and remove approved chat records. External matches are provider-managed and read-only. Manual deliveries cannot change the protected `demo` match.
 
-## 8. Fan application flow
+## HTTP API
 
-### Match discovery and live match centre
-
-`/` loads match summaries from the backend. `/matches/:id` loads the match, recent deliveries and scorecard, then opens the WebSocket. The score, current/required run rate, batters, bowler, extras and delivery feed update from backend messages. If network access fails, the client may show its last locally cached public scorecard with a stale/offline label; authentication responses are not cached.
-
-### Predictions and leaderboard
-
-Prediction over numbers are one-based (overs 1 through 20); delivery notation is zero-based (for example `4.2` means the second delivery of over 5). A fan can predict only the eligible upcoming over. The prediction window locks when its first delivery starts, including a wide or no-ball. A completed six-legal-ball over settles predictions with total runs including extras: exact bucket earns 10 points, adjacent bucket earns 3 and other buckets earn 0. Incomplete predictions at innings end are voided. The leaderboard is derived from persisted points for the current match cycle, with deterministic tie ordering.
-
-### Chat
-
-Chat requires a fan JWT. A rolling in-memory limit allows five requests per user in ten seconds. Gemini moderation runs before persistence. Approved plain text is saved and broadcast; abusive/threatening/hateful/harassing messages return 422. If moderation cannot be confirmed, the API returns a service-unavailable response and does not save or broadcast the message. Rendering uses normal text nodes, not HTML.
-
-### Ask the Match
-
-Gemini classifies a question to an approved cricket-stat intent. The backend then reads the requested match/cycle data from PostgreSQL and formats numerical facts with deterministic templates. Unsupported questions and prompt-injection attempts are refused. The model is not permitted to produce executable SQL or invent a score.
-
-## 9. Administrator application flow
-
-Admin routes have a separate layout and navigation from fan pages:
-
-- `/admin`: dashboard counts and service health.
-- `/admin/matches`: current matches and match creation.
-- `/admin/matches/:id`: match state and delivery controls/history.
-- `/admin/users`: user search/filter and role management.
-- `/admin/moderation`: approved chat review and removal.
-- `/admin/system`: database, simulator, WebSocket and AI status plus recent sanitized service errors.
-
-Creating a match reuses the configured India/Australia rosters and T20 scoring rules. Manual delivery controls are available for non-demo matches only. They call the shared transactional scorer and WebSocket broadcaster. The continuously running demo is protected from manual delivery changes.
-
-All controls call server-side admin routes; hiding a page in React is not the authorization boundary.
-
-## 10. Gemini tasks and quota behavior
-
-`ai.ts` is the single Gemini API boundary. `GEMINI_API_KEY` and `GEMINI_MODEL` are read by the backend only. Current configured default is `gemini-3.1-flash-lite`.
-
-- SDK request timeout is 15 seconds.
-- Provider 5xx, temporary rate limiting and timeouts receive a small bounded exponential retry.
-- Authentication, missing-model, invalid-request, malformed-response, network and quota failures are distinguished in sanitized logs.
-- A project quota response opens an exponential cooldown: it starts at 15 minutes and caps at 6 hours. The key/model identity changing clears that cooldown.
-- Interactive tasks have reserved concurrency; commentary and summaries each have one background slot.
-- Commentary batches up to eight deliveries and begins no more than once every ten seconds, limiting background traffic during simulator backlog.
-
-Commentary and summaries store a fallback state when generation cannot be completed. Chat does not use fallback approval: uncertain moderation fails closed. No AI failure can roll back a committed ball.
-
-If you edit `backend/.env`, restart the backend process so it reloads the key/model and creates a fresh SDK client. Never put the key in a `VITE_` variable, commit it, or include it in logs.
-
-## 11. HTTP and WebSocket surface
-
-The detailed API implementation is in `backend/src/app.ts`, `matches.ts` and `admin.ts`.
-
-### Public and fan API
-
-| Method and path | Use |
+| Method and path | Behavior |
 | --- | --- |
-| `GET /api/health` | Process health check. |
-| `POST /api/auth/signup`, `POST /api/auth/login` | Create a fan account or authenticate. |
-| `GET /api/matches`, `GET /api/matches/:id` | Discover matches and read current match/score state. |
-| `GET /api/matches/:id/balls?since=<seq>` | Ordered committed delivery history after a sequence. |
-| `GET /api/matches/:id/scorecard` | Batting/bowling figures for persisted innings. |
-| `POST /api/matches/:id/simulate` | Admin-only manual simulator step through the shared scoring path. |
-| `POST /api/matches/:id/predictions` | Authenticated fan prediction for an eligible over. |
-| `GET /api/matches/:id/predictions` | Fan’s current prediction status and history. |
-| `GET /api/matches/:id/leaderboard` | Current-cycle standings from persisted points. |
-| `POST /api/matches/:id/chat`, `GET /api/matches/:id/chat` | Moderate/store a message or read paginated approved history. |
-| `POST /api/matches/:id/ask` | Classify a question and return a database-grounded answer. |
-| `GET /api/matches/:id/summaries` | Read persisted innings summaries. |
+| `GET /api/health` | API health. |
+| `POST /api/auth/signup`, `POST /api/auth/login` | Fan signup and login. |
+| `GET /api/matches` | Provider-backed customer match list; excludes simulated matches. |
+| `GET /api/matches/:id` | Match state, score and source. The demo is addressable by ID. |
+| `GET /api/matches/:id/balls?since=<seq>` | Ordered stored deliveries after sequence; external snapshots return no synthetic deliveries. |
+| `GET /api/matches/:id/scorecard` | Available simulated or imported player scorecards. |
+| `POST /api/matches/:id/simulate` | Admin-only manual simulator step; simulated match only. |
+| `POST /api/matches/:id/predictions` | Fan prediction for validated, eligible over; provider snapshot matches currently return 409. |
+| `GET /api/matches/:id/predictions`, `GET /api/matches/:id/leaderboard` | Personal status/history and persisted current-cycle standings; external prediction availability is explicit. |
+| `POST /api/matches/:id/chat`, `GET /api/matches/:id/chat` | Moderated fan chat and paginated approved history. |
+| `POST /api/matches/:id/ask` | AI intent classification followed by a deterministic answer from available stored facts. |
+| `GET /api/matches/:id/summaries` | Simulator innings summaries or external snapshot AI update when available. |
 
-### Admin API
+Admin APIs are mounted under `/api/admin/*` and require a current admin role. They cover overview, matches/deliveries, provider refresh, users/roles, and approved chat moderation.
 
-Admin routes require a Bearer JWT whose current database role is `ADMIN`:
+## WebSocket events
 
-| Method and path | Use |
-| --- | --- |
-| `GET /api/admin/overview` | Dashboard statistics and service state. |
-| `GET /api/admin/matches`, `POST /api/admin/matches` | List/create supported simulated matches. |
-| `POST /api/admin/matches/:id/deliveries` | Commit a manual delivery for a non-demo match. |
-| `GET /api/admin/users` | Search users and filter by role. |
-| `PATCH /api/admin/users/:id/role` | Change a user role while protecting the last admin. |
-| `GET /api/admin/moderation` | Review approved chat records. |
-| `DELETE /api/admin/moderation/:id` | Remove an approved message. |
+Connect with `/ws?matchId=<id>&since=<last-seq>` using `ws://` locally and `wss://` behind HTTPS. Ball messages carry increasing `seq` values. During reconnect, the hub replays stored balls in order, buffers live balls, deduplicates and detects gaps. Non-ball events do not move the replay cursor. Event types include `score_update`, `commentary_update`, prediction/leaderboard events, `chat_message`, `innings_summary` and `snapshot_ai_update`.
 
-### WebSocket
+External score snapshots do not increment the delivery sequence. Reconnect consumers should reload external match/scorecard state after connection or a `score_update` event.
 
-Connect with `ws://localhost:3000/ws?matchId=demo&since=0` locally (use `wss://` behind HTTPS in production). `ball` events contain committed sequence, innings, delivery and score data. Prediction, leaderboard, chat, commentary and summary messages are separate event types and do not advance the ball cursor.
+## Environment and startup
 
-## 12. Environment setup
+Create `backend/.env` by copying `backend/.env.example`. Keep the real file private and out of Git.
 
-Copy `backend/.env.example` to `backend/.env`. Main variables:
+Important backend values:
 
-- `DATABASE_URL`, `DATABASE_URL_UNPOOLED`: application PostgreSQL connections.
-- `TEST_DATABASE_URL`, `PRISMA_USE_TEST_DATABASE`: explicit isolated backend test storage. Tests reject Neon URLs and do not fall back to app credentials.
-- `JWT_SECRET`, optional `JWT_EXPIRES_IN`: signing secret and token lifetime.
-- `PORT`, `NODE_ENV`, `FRONTEND_URL`, `CORS_ORIGINS`: server/runtime and allowed browser origins.
-- `GEMINI_API_KEY`, `GEMINI_MODEL`: private AI configuration.
+- `DATABASE_URL`, `DATABASE_URL_UNPOOLED`: application PostgreSQL.
+- `TEST_DATABASE_URL`, `PRISMA_USE_TEST_DATABASE`: explicit isolated integration-test database; tests must not fall back to application or Neon URLs.
+- `JWT_SECRET`, `JWT_EXPIRES_IN`: token signing and expiry.
+- `PORT`, `NODE_ENV`, `FRONTEND_URL`, `CORS_ORIGINS`: server and browser origins.
+- `GEMINI_API_KEY`, `GEMINI_MODEL`, `GROQ_API_KEY`, `GROQ_MODEL`: backend-only AI provider credentials and models.
+- `AI_PRIMARY_PROVIDER`, `AI_FALLBACK_PROVIDER`, `AI_FALLBACK_ENABLED`: provider routing.
 - `ADMIN_EMAIL`, `ADMIN_PASSWORD`: optional seed-time admin provisioning.
-
-`frontend/.env` may contain public Vite settings such as `VITE_API_BASE_URL`; do not put database, JWT or Gemini secrets in frontend variables.
-
-## 13. Local development and verification
+- `SPORTSCORE_ENABLED`, `SPORTSCORE_BASE_URL`, `SPORTSCORE_POLL_INTERVAL_SECONDS`, `SPORTSCORE_DAILY_REQUEST_LIMIT`: provider sync and request budget.
 
 From the repository root:
 
@@ -204,45 +119,20 @@ npm run db:seed
 npm run dev
 ```
 
-Backend tests need PostgreSQL that is separate from application storage. Set all three variables to the isolated test database before running integration tests:
+The frontend listens on 5173 and the backend on 3000. Root commands also include `npm test`, `npm run lint`, `npm run typecheck` and `npm run build`.
 
-```sh
-export TEST_DATABASE_URL='postgresql://test:test@127.0.0.1:5432/krikbuzz_test'
-export DATABASE_URL="$TEST_DATABASE_URL"
-export DATABASE_URL_UNPOOLED="$TEST_DATABASE_URL"
-export PRISMA_USE_TEST_DATABASE=true
-npm run db:generate --workspace backend
-npm exec --workspace backend -- prisma validate
-npm run db:migrate --workspace backend
-npm run db:seed --workspace backend
-npm test --workspace backend
-npm test --workspace frontend
-npm run lint --workspace backend
-npm run lint --workspace frontend
-npm run typecheck --workspace backend
-npm run typecheck --workspace frontend
-npm run build --workspace backend
-npm run build --workspace frontend
-```
+For integration testing, configure `TEST_DATABASE_URL` to a dedicated local/CI PostgreSQL database and set `PRISMA_USE_TEST_DATABASE=true`. Never use the Neon application database as test storage. CI starts its own PostgreSQL service and uses mocked AI providers.
 
-GitHub Actions uses an isolated PostgreSQL service for backend tests and does not set real Gemini credentials. AI tests use deterministic mocks; a real key is for manual smoke checks only.
+## Walkthrough topics
 
-## 14. Deployment notes and limitations
+1. **Missed-ball replay:** client sends its last applied integer sequence; PostgreSQL supplies later balls in order, and the hub buffers concurrent live deliveries before resuming live fanout.
+2. **Grounded AI:** the model classifies an approved intent; application code reads match data and formats numeric facts. AI output does not write SQL or control scores. Snapshot summaries are checked against snapshot facts and are labelled separately from ball commentary.
+3. **100,000 fans:** single-process WebSocket fanout, memory and outbound bandwidth become bottlenecks first. Multiple instances need shared pub/sub and rate-limit storage; Redis scaling is not implemented.
 
-- Build the frontend from the workspace root and host `frontend/dist` on a static host such as Vercel. Set the public frontend API origin with `VITE_API_BASE_URL` when it is not same-origin.
-- Host the backend on one always-on Node service that supports persistent WebSocket connections. The simulator needs a continuously running process; scale-to-zero hosting will pause it.
-- Configure production database/JWT/Gemini/CORS values as private backend environment variables. Use HTTPS and WSS, and allow only the deployed frontend origin.
-- Apply `prisma migrate deploy` before new backend code serves traffic. Seed only when intentionally provisioning the demo or admin against the target database.
-- The in-memory chat rate limiter and WebSocket fanout are single-instance only. At very high connection counts, process memory, outbound bandwidth and single-process fanout are likely first bottlenecks. Multi-instance fanout/shared limiter would be needed before horizontal scaling.
-- Gemini provider quotas can make commentary, Ask, summaries or moderation unavailable. Scoring continues, fallback commentary/summary is marked, and chat fails closed.
-- Voice input and PWA installation depend on browser support and secure context. Background push notifications are not included.
+## Known limits
 
-## 15. Suggested walkthrough
-
-1. Open the home page and enter `/matches/demo`; watch the score and delivery sequence advance.
-2. Disconnect/reconnect and confirm ordered missed-ball replay.
-3. Create a fan account, submit a prediction for the eligible over, and follow settlement/leaderboard changes.
-4. Send an approved chat message; then send a clearly abusive test message and confirm it is rejected without being saved.
-5. Ask a supported score question and compare the answer to the scorecard.
-6. Sign in with the seeded admin account to inspect system health and manage a non-demo match.
-7. Check an innings summary after an innings completes; if Gemini quota is unavailable, confirm the fallback state is clearly marked.
+- Real delivery-level data is not available in the current SportScore integration. This prevents genuine real-match ball commentary and prediction settlement. No paid provider or undocumented endpoint is configured.
+- SportScore has no push feed and its free data has no uptime guarantee. Scores can be delayed or stale; attribution must remain visible on data pages.
+- Gemini/Groq quota and network failures may pause AI tasks. Score persistence and broadcasts continue; chat moderation fails closed.
+- The test suite needs a reachable isolated PostgreSQL instance for database-backed tests.
+- Chat rate limits and WebSocket fanout are single-instance. Background push notifications are not implemented. PWA and browser voice support depend on browser capabilities and secure context.
