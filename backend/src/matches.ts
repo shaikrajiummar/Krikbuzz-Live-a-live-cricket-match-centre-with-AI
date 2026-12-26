@@ -6,6 +6,7 @@ import { initialInnings, scoreView, teamsFromJson } from "./scoring.js";
 import { recoverState, simulateDelivery } from "./simulator.js";
 import { PredictionError, getLeaderboard, personalPredictionStatus, predictionBodySchema, submitPrediction } from "./predictions.js";
 import { askMatch, chatHistory, FeatureError, moderateAndStoreChat, summaries } from "./ai-features.js";
+import { externalScoreView } from "./sportscore-view.js";
 
 const idSchema = z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/);
 const sendError = (res: Response, status: number, error: string) => res.status(status).json({ error });
@@ -18,6 +19,7 @@ const predictionHandle = (fn: (req: Request, res: Response) => Promise<unknown>)
 async function readMatch(id: string) {
   const match = await prisma.match.findUnique({ where: { id } });
   if (!match) return null;
+  if (match.source === "EXTERNAL") return { match, teams: match.teams, state: null };
   const teams = teamsFromJson(match.teams);
   const state = recoverState(match.state) ?? initialInnings(teams);
   return { match, teams, state };
@@ -32,8 +34,11 @@ function publicBall(ball: { seq: number; matchId: string; innings: { number: num
 
 export const matchesRouter = Router();
 matchesRouter.get("/", handle(async (_req, res) => {
-  const matches = await prisma.match.findMany({ orderBy: { createdAt: "desc" } });
+  // The customer match list contains provider-backed fixtures only. The seeded demo
+  // remains available by ID for contract tests and the simulator assignment.
+  const matches = await prisma.match.findMany({ where: { source: "EXTERNAL" }, orderBy: { scheduledAt: "desc" } });
   return res.json({ matches: matches.map((match) => {
+    if (match.source === "EXTERNAL") return { id: match.id, format: match.format, status: match.status, sequence: match.sequence, teams: match.teams, score: externalScoreView(match.externalScore), source: match.source, externalScore: match.externalScore, scheduledAt: match.scheduledAt, lastSyncedAt: match.lastSyncedAt, stale: !match.lastSyncedAt || Date.now() - match.lastSyncedAt.getTime() > Number(process.env.SPORTSCORE_POLL_INTERVAL_SECONDS || 60) * 2000, createdAt: match.createdAt };
     const teams = teamsFromJson(match.teams);
     const state = recoverState(match.state) ?? initialInnings(teams);
     return { id: match.id, format: match.format, status: match.status, sequence: match.sequence, teams: match.teams, score: scoreView(state), createdAt: match.createdAt };
@@ -81,6 +86,8 @@ matchesRouter.post("/:id/predictions", authenticate, requireRole("FAN"), predict
   if (!body.success) return sendError(res, 400, "Prediction must include innings, a one-based over from 1 to 20, and bucket 0-5, 6-10, or 11+");
   const userId = (req as Request & { user?: { id: string } }).user?.id;
   if (!userId) return sendError(res, 401, "Authentication required");
+  const match = await prisma.match.findUnique({ where: { id: id.data }, select: { source: true, externalScore: true } });
+  if (match?.source === "EXTERNAL") return sendError(res, 409, "Predictions require validated delivery data; this provider supplies score snapshots only");
   const prediction = await submitPrediction(id.data, userId, body.data);
   const bucket = prediction.bucket === "ZERO_TO_FIVE" ? "0-5" : prediction.bucket === "SIX_TO_TEN" ? "6-10" : "11+";
   return res.status(201).json({ prediction: { ...prediction, bucket } });
@@ -91,6 +98,9 @@ matchesRouter.get("/:id/predictions", authenticate, requireRole("FAN"), predicti
   if (!id.success) return sendError(res, 400, "Invalid match ID");
   const userId = (req as Request & { user?: { id: string } }).user?.id;
   if (!userId) return sendError(res, 401, "Authentication required");
+  const match = await prisma.match.findUnique({ where: { id: id.data }, select: { source: true } });
+  if (!match) return sendError(res, 404, "Match not found");
+  if (match.source === "EXTERNAL") return res.json({ available: false, reason: "Predictions are unavailable because SportScore does not provide a validated delivery sequence for this match.", window: { cycle: 1, innings: 1, over: 1, open: false }, prediction: null, history: [], currentUserRank: null });
   return res.json(await personalPredictionStatus(id.data, userId));
 }));
 
@@ -111,6 +121,24 @@ matchesRouter.get("/:id/scorecard", handle(async (req, res) => {
   if (!id.success) return sendError(res, 400, "Invalid match ID");
   const found = await readMatch(id.data);
   if (!found) return sendError(res, 404, "Match not found");
+  if (found.match.source === "EXTERNAL") {
+    const ext = found.match.externalScore as Record<string, unknown> | null;
+    const innings = Array.isArray(ext?.scorecard) ? ext.scorecard as Record<string, unknown>[] : [];
+    const teamData = found.match.teams && typeof found.match.teams === "object" ? found.match.teams as Record<string, unknown> : {};
+    const teamName = (side: "home" | "away") => {
+      const team = teamData[side] && typeof teamData[side] === "object" ? teamData[side] as Record<string, unknown> : {};
+      return typeof team.name === "string" ? team.name : side === "home" ? "Home" : "Away";
+    };
+    const scorecards = innings.map((inning, index) => {
+      const batting = Array.isArray(inning.batting) ? inning.batting : [];
+      const bowling = Array.isArray(inning.bowling) ? inning.bowling : [];
+      const batters = batting.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object").map(row => ({ name: String(row.name ?? "Unknown"), runs: Number(row.runs ?? 0), balls: Number(row.balls ?? 0), fours: Number(row.fours ?? 0), sixes: Number(row.sixes ?? 0), strikeRate: row.sr == null ? null : String(row.sr), dismissal: typeof row.dismissal === "string" ? row.dismissal : null, out: Boolean(row.out) }));
+      const bowlers = bowling.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object").map(row => { const [overs = "0", balls = "0"] = String(row.overs ?? "0").split("."); return { name: String(row.name ?? "Unknown"), runs: Number(row.runs ?? 0), balls: Number(overs) * 6 + Number(balls), wickets: Number(row.wickets ?? 0), economy: row.econ == null ? null : String(row.econ) }; });
+      const balls = Number(inning.batting_balls ?? 0);
+      return { cycle: 1, innings: index + 1, battingTeam: teamName(index % 2 === 0 ? "home" : "away"), runs: Number(inning.batting_runs ?? 0), wickets: batters.filter(row => row.out).length, legalBalls: balls, overs: `${Math.floor(balls / 6)}.${balls % 6}`, extras: { wides: 0, noBalls: 0, byes: 0, legByes: 0 }, batters, bowlers };
+    });
+    return res.json({ matchId: id.data, scorecards, source: "EXTERNAL", lastSyncedAt: found.match.lastSyncedAt });
+  }
   const innings = await prisma.innings.findMany({ where: { matchId: id.data }, include: { balls: { orderBy: { seq: "asc" } } }, orderBy: [{ cycle: "asc" }, { number: "asc" }] });
   const scorecards = innings.map((inn) => {
     const batters = new Map<string, { runs: number; balls: number; fours: number; sixes: number; out: boolean }>();
@@ -148,12 +176,19 @@ matchesRouter.get("/:id", handle(async (req, res) => {
   if (!id.success) return sendError(res, 400, "Invalid match ID");
   const found = await readMatch(id.data);
   if (!found) return sendError(res, 404, "Match not found");
+  if (found.match.source === "EXTERNAL") {
+    const ext = found.match.externalScore as Record<string, unknown> | null;
+    return res.json({ match: { id: found.match.id, format: found.match.format, status: found.match.status, sequence: found.match.sequence, teams: found.match.teams, source: found.match.source, externalScore: found.match.externalScore, scheduledAt: found.match.scheduledAt, lastSyncedAt: found.match.lastSyncedAt, stale: !found.match.lastSyncedAt || Date.now() - found.match.lastSyncedAt.getTime() > Number(process.env.SPORTSCORE_POLL_INTERVAL_SECONDS || 60) * 2000, createdAt: found.match.createdAt }, score: externalScoreView(ext), deliveryCoverage: false, deliveryCoverageReason: "SportScore reports innings and scorecard snapshots for this match, not a validated delivery stream. Predictions and ball commentary stay closed to avoid settling guessed data." });
+  }
+  if (!found.state) return sendError(res, 500, "Match state is unavailable");
   return res.json({ match: { id: found.match.id, format: found.match.format, status: found.match.status, sequence: found.match.sequence, teams: found.match.teams, createdAt: found.match.createdAt }, score: scoreView(found.state) });
 }));
 
 matchesRouter.post("/:id/simulate", authenticate, requireRole("ADMIN"), handle(async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
   if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const match = await prisma.match.findUnique({ where: { id: id.data }, select: { source: true } });
+  if (match?.source === "EXTERNAL") return sendError(res, 409, "External matches cannot be simulated");
   const ball = await simulateDelivery(id.data);
   if (!ball) return sendError(res, 404, "Match not found");
   return res.status(201).json({ ball });

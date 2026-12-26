@@ -18,7 +18,7 @@ describe("live match REST contracts on isolated PostgreSQL", () => {
     expect(match.body.score).toHaveProperty("currentRunRate");
     const list = await request(app).get("/api/matches");
     expect(list.status).toBe(200);
-    expect(list.body.matches.some((item: { id: string }) => item.id === "demo")).toBe(true);
+    expect(list.body.matches.some((item: { id: string }) => item.id === "demo")).toBe(false);
     const balls = await request(app).get("/api/matches/demo/balls?since=0");
     expect(balls.status).toBe(200);
     expect(balls.body.balls.every((ball: { matchId: string }) => ball.matchId === "demo")).toBe(true);
@@ -49,4 +49,23 @@ describe("live match REST contracts on isolated PostgreSQL", () => {
     expect(after.sequence).toBe(scheduled!.seq);
     expect(after.state).not.toBeNull();
   }, 40_000);
+
+  it("serves persisted external score snapshots without manufacturing delivery rows", async () => {
+    const id = `sportscore-test-${randomUUID()}`;
+    const fan = await prisma.user.create({ data: { email: `${randomUUID()}@test.example`, name: "Snapshot fan", passwordHash: "test-only", role: "FAN" } });
+    fixtureUserIds.push(fan.id);
+    await prisma.match.create({ data: { id, format: "Cricket", status: "LIVE", source: "EXTERNAL", externalProvider: "SPORTSCORE", externalId: id, teams: { home: { name: "Example Home" }, away: { name: "Example Away" } }, lastSyncedAt: new Date(), externalScore: { homeScore: "81/2 (9.4 ov)", awayScore: "—", statusText: "Live", competition: "Test cup", homeInnings: [], awayInnings: [], scorecard: [{ inning: 1, batting_runs: 81, batting_balls: 58, batting: [{ name: "Example Batter", runs: 44, balls: 31, fours: 5, sixes: 1, out: false }], bowling: [{ name: "Example Bowler", overs: 9.4, runs: 81, wickets: 2 }] }], ballCoverage: false } } });
+    try {
+      const detail = await request(app).get(`/api/matches/${id}`);
+      expect(detail.status).toBe(200);
+      expect(detail.body).toMatchObject({ match: { source: "EXTERNAL" }, deliveryCoverage: false, score: { imported: { home: "81/2 (9.4 ov)" }, runs: 81, wickets: 2 } });
+      expect(detail.body.deliveryCoverageReason).toContain("validated delivery stream");
+      expect((await request(app).get(`/api/matches/${id}/balls?since=0`)).body.balls).toEqual([]);
+      const predictionStatus = await request(app).get(`/api/matches/${id}/predictions`).set("Authorization", `Bearer ${token(fan.id, "FAN")}`);
+      expect(predictionStatus.body).toMatchObject({ available: false, window: { open: false }, history: [] });
+      expect((await request(app).post(`/api/matches/${id}/predictions`).set("Authorization", `Bearer ${token(fan.id, "FAN")}`).send({ innings: 1, over: 1, bucket: "0-5" })).status).toBe(409);
+      expect((await request(app).get(`/api/matches/${id}/scorecard`)).body.scorecards).toMatchObject([{ battingTeam: "Example Home", runs: 81, batters: [{ name: "Example Batter", runs: 44, balls: 31 }], bowlers: [{ name: "Example Bowler", runs: 81, wickets: 2 }] }]);
+      expect((await request(app).post(`/api/matches/${id}/simulate`).set("Authorization", `Bearer ${token("not-used", "ADMIN")}`)).status).toBe(401);
+    } finally { await prisma.match.delete({ where: { id } }); }
+  });
 });

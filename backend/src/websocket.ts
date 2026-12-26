@@ -57,6 +57,12 @@ function databaseStorage(): ReplayStorage {
       });
     },
     async getSnapshot(matchId) {
+      const match = await prisma.match.findUnique({ where: { id: matchId }, select: { source: true } });
+      // External score snapshots have no prediction/innings rows. Reconnect can still refresh chat.
+      if (match?.source === "EXTERNAL") {
+        const chat = await prisma.chatMessage.findMany({ where: { matchId }, include: { user: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 50 });
+        return chat.reverse().map((row) => ({ type: "chat_message", message: { id: row.id, matchId, userId: row.userId, name: row.user.name, text: row.body, createdAt: row.createdAt } }));
+      }
       const [window, leaderboard, chat, summaries] = await Promise.all([currentPredictionWindow(matchId), getLeaderboard(matchId), prisma.chatMessage.findMany({ where: { matchId }, include: { user: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 50 }), prisma.inningsSummary.findMany({ where: { innings: { matchId } }, include: { innings: true }, orderBy: { createdAt: "desc" } })]);
       return [
         { type: "prediction_window_open", matchId, ...window },

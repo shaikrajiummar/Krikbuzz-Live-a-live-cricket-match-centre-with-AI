@@ -6,6 +6,8 @@ import { simulateDelivery } from "./simulator.js";
 import { connectedClientCount } from "./websocket.js";
 import { teamsFromJson } from "./scoring.js";
 import { getRecentErrors } from "./logger.js";
+import { sportScoreStatus, synchronizeSportScore } from "./sportscore.js";
+import { aiProviderStatus } from "./ai.js";
 
 const idSchema = z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/);
 class AdminOperationError extends Error { constructor(readonly status: number, message: string) { super(message); } }
@@ -17,6 +19,11 @@ const deliverySchema = z.object({
 });
 export const adminRouter = Router();
 adminRouter.use(authenticate, requireRole("ADMIN"));
+adminRouter.get("/sportscore", (_req, res) => res.json(sportScoreStatus()));
+adminRouter.post("/sportscore/refresh", async (_req, res) => {
+  try { return res.json({ result: await synchronizeSportScore(true), status: sportScoreStatus() }); }
+  catch (error) { return res.status(503).json({ error: error instanceof Error ? error.message : "SportScore refresh failed", status: sportScoreStatus() }); }
+});
 
 adminRouter.get("/overview", async (_req, res, next) => {
   try {
@@ -29,7 +36,9 @@ adminRouter.get("/overview", async (_req, res, next) => {
       prisma.inningsSummary.count({ where: { status: { in: ["PENDING", "PROCESSING"] } } }),
       prisma.inningsSummary.count({ where: { status: "FALLBACK" } }),
     ]);
-    return res.json({ activeMatches: matches, completedMatches, users, predictions, chatMessages, connectedClients: connectedClientCount(), simulator: { running: true, demoStatus: demo?.status ?? "MISSING", sequence: demo?.sequence ?? 0 }, ai: { configured: Boolean(process.env.GEMINI_API_KEY), model: process.env.GEMINI_MODEL ?? "not configured", pendingCommentary, fallbackCommentary, pendingSummaries, fallbackSummaries }, recentErrors: getRecentErrors(), database: "connected" });
+    const ai = aiProviderStatus();
+    const primary = ai.providers.find((provider) => provider.name === ai.primaryProvider);
+    return res.json({ activeMatches: matches, completedMatches, users, predictions, chatMessages, connectedClients: connectedClientCount(), simulator: { running: true, demoStatus: demo?.status ?? "MISSING", sequence: demo?.sequence ?? 0 }, ai: { configured: primary?.configured ?? false, model: primary?.model ?? "not configured", ...ai, pendingCommentary, fallbackCommentary, pendingSummaries, fallbackSummaries }, recentErrors: getRecentErrors(), database: "connected" });
   } catch (error) { return next(error); }
 });
 
@@ -54,6 +63,8 @@ adminRouter.post("/matches/:id/deliveries", async (req, res, next) => {
   if (!id.success || !delivery.success) return res.status(400).json({ error: "Invalid match ID or delivery" });
   if (id.data === "demo") return res.status(409).json({ error: "Manual deliveries are disabled for the continuously running demo match" });
   try {
+    const match = await prisma.match.findUnique({ where: { id: id.data }, select: { source: true } });
+    if (match?.source === "EXTERNAL") return res.status(409).json({ error: "External match scores cannot be edited" });
     const ball = await simulateDelivery(id.data, undefined, delivery.data);
     return ball ? res.status(201).json({ ball }) : res.status(404).json({ error: "Match not found" });
   } catch (error) { if (error instanceof RangeError) return res.status(400).json({ error: error.message }); return next(error); }

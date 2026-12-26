@@ -1,14 +1,16 @@
 ﻿# Krikbuzz Live
 
-Krikbuzz Live is a real-time T20 match centre built around a simulated India vs Australia match. Fans can follow the score, scorecard and commentary, make over predictions, chat and ask questions about match data. Administrators use a separate dashboard to manage users and non-demo matches.
+Krikbuzz Live is a cricket match centre with a continuously simulated India vs Australia demo and centrally synchronized SportScore live, upcoming and completed matches. Fans can follow scores and available scorecards, make predictions on supported simulated deliveries, chat and ask questions about match data. Administrators use a separate dashboard to manage users, simulated matches and provider synchronization.
 
-The backend stores match state and deliveries in PostgreSQL. A simulator updates the demo match, and the browser receives committed deliveries through WebSocket. AI features add commentary and moderate chat; they do not control scoring. When Gemini is unavailable, chat fails closed and scoring continues.
+The backend stores match state and deliveries in PostgreSQL. A simulator updates the demo match, and the browser receives committed deliveries through WebSocket. AI features add commentary and moderate chat; they do not control scoring. Gemini and Groq can fail over between each other; if both are unavailable, chat fails closed and scoring continues.
+
+SportScore data is polled centrally by the backend and stored as external score snapshots. Imported snapshots do not create delivery records; predictions and ball commentary stay unavailable unless validated delivery data is present. SportScore requires visible attribution wherever its data is displayed; the match list and imported match pages include a link to the provider.
 
 ## Requirements
 
 - Node.js 22 and npm
 - PostgreSQL database
-- Optional: a Gemini API key for AI features
+- Optional: Gemini and Groq API keys for AI features
 
 ## Configure and run
 
@@ -20,9 +22,11 @@ The backend stores match state and deliveries in PostgreSQL. A simulator updates
 
 2. Copy `backend/.env.example` to `backend/.env`. Set `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, and a private `JWT_SECRET` with at least 32 characters. Keep this file out of Git.
 
-3. To create an administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env`. The seed creates or updates that account. Public signup always creates fan accounts. `GEMINI_API_KEY` is optional; without a working key and quota, AI features report unavailable.
+3. To create an administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env`. The seed creates or updates that account. Public signup always creates fan accounts. Set `GEMINI_API_KEY` and/or `GROQ_API_KEY`; `AI_PRIMARY_PROVIDER` chooses the first provider and `AI_FALLBACK_PROVIDER` is used when enabled by `AI_FALLBACK_ENABLED`. Keys stay server-side. Chat moderation fails closed if both providers are unavailable. Background Groq traffic is capped to preserve capacity for chat and Ask the Match.
 
-4. Prepare the database and start both applications:
+4. SportScore is enabled by default. The supplied values poll once per minute and cap the process at 9,000 requests per UTC day. Change `SPORTSCORE_ENABLED`, `SPORTSCORE_BASE_URL`, `SPORTSCORE_POLL_INTERVAL_SECONDS`, or `SPORTSCORE_DAILY_REQUEST_LIMIT` in `backend/.env` if needed. Admins can inspect usage and request a quota-counted refresh from the dashboard.
+
+5. Prepare the database and start both applications:
 
    ```sh
    npm run db:generate
@@ -31,7 +35,7 @@ The backend stores match state and deliveries in PostgreSQL. A simulator updates
    npm run dev
    ```
 
-5. Open <http://localhost:5173>. Vite serves the frontend on port 5173 and proxies requests to the backend on port 3000.
+6. Open <http://localhost:5173>. Vite serves the frontend on port 5173 and proxies requests to the backend on port 3000.
 
 Fans can create an account at `/signup`, sign in at `/login`, and open the live demo at `/matches/demo`. Administrators sign in through `/login` and are redirected to `/admin`.
 
