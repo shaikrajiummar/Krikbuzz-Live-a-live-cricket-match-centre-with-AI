@@ -4,9 +4,11 @@ import { resolve } from "node:path";
 import { defineConfig, env } from "prisma/config";
 import { requireIsolatedTestDatabase } from "./src/test-database.js";
 
-const root = existsSync(resolve(process.cwd(), "frontend")) ? process.cwd() : resolve(process.cwd(), "..");
-dotenv.config({ path: [resolve(root, ".env.local"), resolve(root, ".env")], override: false });
-const testDatabaseUrl = process.env.TEST_DATABASE_URL ? requireIsolatedTestDatabase(process.env.TEST_DATABASE_URL) : undefined;
+const backendRoot = existsSync(resolve(process.cwd(), "prisma")) ? process.cwd() : resolve(process.cwd(), "backend");
+dotenv.config({ path: resolve(backendRoot, ".env"), override: false, quiet: true });
+const testDatabaseUrl = process.env.PRISMA_USE_TEST_DATABASE === "true" || process.env.NODE_ENV === "test"
+  ? requireIsolatedTestDatabase(process.env.TEST_DATABASE_URL)
+  : undefined;
 
 export default defineConfig({
   schema: "prisma/schema.prisma",

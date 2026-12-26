@@ -8,3 +8,7 @@ coverage/
 frontend/src/generated/
 backend/src/generated/
 *.log
+/phase5-*.png
+/frontend/phase5-*.png
+/frontend/.tmp-cdp-profile/
+/frontend/.tmp-chrome-profile*/

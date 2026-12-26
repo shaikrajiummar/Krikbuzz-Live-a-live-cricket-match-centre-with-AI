@@ -18,7 +18,7 @@ async function seed() {
   if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
     const email = process.env.ADMIN_EMAIL.toLowerCase();
     const passwordHash = await argon2.hash(process.env.ADMIN_PASSWORD, { type: argon2.argon2id });
-    await prisma.user.upsert({ where: { email }, update: { role: "ADMIN" }, create: { email, passwordHash, name: "Krikbuzz Admin", role: "ADMIN" } });
+    await prisma.user.upsert({ where: { email }, update: { passwordHash, role: "ADMIN" }, create: { email, passwordHash, name: "Krikbuzz Admin", role: "ADMIN" } });
   }
   console.log(`Seeded demo match with innings ${matchInnings.id}`);
 }

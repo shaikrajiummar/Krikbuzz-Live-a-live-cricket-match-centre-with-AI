@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import MatchCentre from "./MatchCentre";
 import PredictionsPanel from "./PredictionsPanel";
 import AiMatchPanel from "./AiMatchPanel";
+import AdminDashboard from "./AdminDashboard";
 
 describe("live match centre shell", () => {
   it("renders a real loading state while match data is being fetched", () => {
@@ -33,7 +34,7 @@ describe("live match centre shell", () => {
     const worker = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
     expect(manifest.name).toBe("Krikbuzz Live");
     expect(manifest.display).toBe("standalone");
-    expect(worker).toContain("/api/matches/demo/scorecard");
+    expect(worker).toContain("scorecard$/.test(url.pathname)");
     expect(worker).not.toContain("/api/auth");
   });
 
@@ -42,5 +43,13 @@ describe("live match centre shell", () => {
     expect(html).toContain('aria-label="Ask by voice"');
     expect(html).toContain('id="match-question"');
     expect(html).toContain("Question about the match");
+  });
+
+  it("renders a distinct operations navigation instead of the fan match centre", () => {
+    const html = renderToStaticMarkup(<MemoryRouter initialEntries={["/admin"]}><AdminDashboard /></MemoryRouter>);
+    expect(html).toContain("OPERATIONS");
+    expect(html).toContain("Chat moderation");
+    expect(html).toContain("Registered users");
+    expect(html).not.toContain("Predict the over");
   });
 });

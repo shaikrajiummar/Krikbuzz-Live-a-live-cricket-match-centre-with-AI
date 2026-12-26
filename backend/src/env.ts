@@ -1,6 +1,14 @@
 import dotenv from "dotenv";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const repositoryRoot = existsSync(resolve(process.cwd(), "frontend")) ? process.cwd() : resolve(process.cwd(), "..");
-dotenv.config({ path: [resolve(repositoryRoot, ".env.local"), resolve(repositoryRoot, ".env")], override: false });
+const backendRoot = existsSync(resolve(process.cwd(), "prisma")) ? process.cwd() : resolve(process.cwd(), "backend");
+const envPath = resolve(backendRoot, ".env");
+const fileValues = existsSync(envPath) ? dotenv.parse(readFileSync(envPath)) : {};
+const inheritedGeminiKey = process.env.GEMINI_API_KEY?.trim();
+const development = (process.env.NODE_ENV ?? fileValues.NODE_ENV) === "development";
+dotenv.config({ path: envPath, override: development, quiet: true });
+
+export const geminiConfigSource = process.env.GEMINI_API_KEY
+  ? development || !inheritedGeminiKey ? "backend/.env" : "process environment"
+  : "missing";

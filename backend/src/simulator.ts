@@ -4,6 +4,8 @@ import { prisma } from "./db.js";
 import { applyDelivery, applyDeliveryDetailed, initialInnings, nextCycleState, scoreView, teamsFromJson, type DeliveryInput, type InningsState, type MatchTeams } from "./scoring.js";
 import { lockAndSettleOver, currentPredictionWindow, getLeaderboard } from "./predictions.js";
 import { broadcastBall, broadcastMatchEvent } from "./websocket.js";
+import { safeErrorLabel } from "./safe-error.js";
+import { logEvent } from "./logger.js";
 
 export interface CommittedBall {
   seq: number;
@@ -132,7 +134,7 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
       });
     }
     return { ball: { seq, matchId, innings: before.innings, cycle: before.cycle, over: `${Math.floor(before.legalBalls / 6)}.${before.legalBalls % 6}`, delivery: delivery as unknown as Record<string, unknown>, score: deliveryScore, createdAt: row.createdAt, commentary: row.commentary, commentarySource: "fallback" as const }, predictionChanges, windowChanged };
-  }, { timeout: 15_000 });
+  }, { maxWait: 10_000, timeout: 30_000 });
   if (!committed) return null;
   broadcastBall(committed.ball);
   // Commentary is queued by the persistent worker after the ball has been committed and broadcast.
@@ -143,7 +145,7 @@ export async function simulateDelivery(matchId = "demo", scheduledOwner?: string
       broadcastMatchEvent(matchId, { type: "prediction_window_open", matchId, ...window });
     }
     if (committed.predictionChanges.complete) broadcastMatchEvent(matchId, { type: "leaderboard", ...await getLeaderboard(matchId) });
-  } catch { console.error("Prediction state refresh failed after delivery commit"); }
+  } catch (error) { logEvent("error", "prediction.state_refresh.failed", { matchId, errorCode: safeErrorLabel(error) }); }
   return committed.ball;
 }
 
@@ -151,11 +153,12 @@ export function startDemoSimulator() {
   let active = false;
   let stopped = false;
   const owner = randomUUID();
-  void ensureDemoMatch().catch(() => console.error("Unable to initialize demo match"));
+  logEvent("info", "worker.started", { worker: "demo-simulator", matchId: "demo", intervalMs: 2_000 });
+  void ensureDemoMatch().catch((error) => logEvent("error", "demo_match.initialize.failed", { errorCode: safeErrorLabel(error) }));
   const timer = setInterval(() => {
     if (active || stopped) return;
     active = true;
-    void simulateDelivery("demo", owner).catch(() => console.error("Demo simulator tick failed")).finally(() => { active = false; });
+    void simulateDelivery("demo", owner).catch((error) => logEvent("error", "demo_simulator.tick.failed", { errorCode: safeErrorLabel(error) })).finally(() => { active = false; });
   }, 2_000);
   timer.unref();
   return () => { stopped = true; clearInterval(timer); };
