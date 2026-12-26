@@ -37,6 +37,13 @@ describe("authentication", () => {
     expect(createUser).not.toHaveBeenCalled();
   });
 
+  it("maps a concurrent duplicate-email database conflict to 409", async () => {
+    findUser.mockResolvedValue(null);
+    createUser.mockRejectedValue({ code: "P2002" });
+    const response = await request(testApp).post("/signup").send({ email: "fan@example.com", password: "secure-pass-123", name: "Fan" });
+    expect(response.status).toBe(409);
+  });
+
   it("logs in with a valid password", async () => {
     findUser.mockResolvedValue({ id: "fan-1", email: "fan@example.com", name: "Fan", role: "FAN", passwordHash: await argon2.hash("secure-pass-123") });
     const response = await request(testApp).post("/login").send({ email: "fan@example.com", password: "secure-pass-123" });

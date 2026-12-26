@@ -23,20 +23,28 @@ function connect(url: string, since: number) { return new WebSocket(`${url}?matc
 function open(socket: WebSocket) { return new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }); }
 
 describe("match WebSocket", () => {
-  it("broadcasts to 50 clients in under one second", async () => {
+  it("broadcasts every measured ball to 50 clients under one second", async () => {
     const rows = new Map<number, WebSocketBall>();
     const storage: ReplayStorage = { getSequence: async () => Math.max(0, ...rows.keys()), listAfter: async (_id, since, through, limit) => [...rows.values()].filter((b) => b.seq > since && b.seq <= through).slice(0, limit) };
     const url = await start(storage);
     const sockets = Array.from({ length: 50 }, () => connect(url, 0));
-    const received = sockets.map((socket) => new Promise<number>((resolve, reject) => { socket.on("message", (raw) => { const message = JSON.parse(raw.toString()) as { type: string; seq: number }; if (message.type === "ball") resolve(message.seq); }); socket.once("error", reject); }));
+    const sequences = sockets.map(() => [] as number[]);
+    sockets.forEach((socket, client) => { socket.on("message", (raw) => { const message = JSON.parse(raw.toString()) as { type: string; seq: number }; if (message.type === "ball") sequences[client]!.push(message.seq); }); });
     await Promise.all(sockets.map(open));
-    const event = ball(1); rows.set(1, event);
-    const started = performance.now(); hubs.at(-1)!.broadcast(event);
-    const seqs = await Promise.all(received);
-    const elapsed = performance.now() - started;
-    console.log(`WebSocket publish-to-50th-client: ${elapsed.toFixed(1)} ms`);
-    expect(seqs).toEqual(Array(50).fill(1));
-    expect(elapsed).toBeLessThan(1_000);
+    const latencyMs: number[] = [];
+    for (let seq = 1; seq <= 20; seq += 1) {
+      const event = ball(seq); rows.set(seq, event);
+      const started = performance.now(); hubs.at(-1)!.broadcast(event);
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => { clearInterval(check); reject(new Error(`Ball ${seq} did not reach all clients`)); }, 1_000);
+        const check = setInterval(() => { if (sequences.every((received) => received.includes(seq))) { clearInterval(check); clearTimeout(timeout); resolve(); } }, 1);
+      });
+      latencyMs.push(performance.now() - started);
+    }
+    const expected = Array.from({ length: 20 }, (_, index) => index + 1);
+    expect(sequences).toEqual(Array.from({ length: 50 }, () => expected));
+    expect(Math.max(...latencyMs)).toBeLessThan(1_000);
+    console.log(`WebSocket 50 clients, 20 balls: max publish-to-all latency ${Math.max(...latencyMs).toFixed(1)} ms`);
     for (const socket of sockets) socket.close();
   });
 
@@ -72,6 +80,13 @@ describe("match WebSocket", () => {
     const message = await new Promise<string>((resolve, reject) => { socket.once("message", (raw) => resolve(raw.toString())); socket.once("error", reject); });
     expect(JSON.parse(message)).toMatchObject({ type: "error", status: 400 });
     socket.terminate();
+  });
+
+  it("rejects unconfigured browser origins while allowing non-browser clients", async () => {
+    const url = await start({ getSequence: async () => 0, listAfter: async () => [] });
+    const socket = new WebSocket(`${url}?matchId=demo&since=0`, { origin: "https://untrusted.example" });
+    const status = await new Promise<number | undefined>((resolve) => socket.once("unexpected-response", (_request, response) => resolve(response.statusCode)));
+    expect(status).toBe(403);
   });
 
   it("rejects malformed match IDs and since values", async () => {

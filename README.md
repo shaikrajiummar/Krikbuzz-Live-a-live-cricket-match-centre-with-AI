@@ -1,41 +1,54 @@
-# Krikbuzz Live
+﻿# Krikbuzz Live
 
-Phase 1 starter for a cricket match centre. The React client runs on port 5173 and the Express API on port 3000. PostgreSQL is provided by the linked Neon project.
+Krikbuzz Live is a real-time T20 match centre built around a simulated India vs Australia match. Fans can follow the score, scorecard and commentary, make over predictions, chat and ask questions about match data. Administrators use a separate dashboard to manage users and non-demo matches.
 
-## Run locally
+The backend stores match state and deliveries in PostgreSQL. A simulator updates the demo match, and the browser receives committed deliveries through WebSocket. AI features add commentary and moderate chat; they do not control scoring. When Gemini is unavailable, chat fails closed and scoring continues.
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL`, `DATABASE_URL_UNPOOLED` (for migrations), and a private `JWT_SECRET` (at least 32 random characters). Neon CLI can populate database settings with `neon env pull`.
-2. Install dependencies with `npm install`.
-3. Run `npm run db:generate`, `npm run db:migrate`, and `npm run db:seed`.
-4. Start both apps with `npm run dev`.
+## Requirements
 
-Useful scripts: `npm run build`, `npm test`, `npm run typecheck`, and `npm run lint`.
+- Node.js 22 and npm
+- PostgreSQL database
+- Optional: a Gemini API key for AI features
 
-## Continuous integration
+## Configure and run
 
-GitHub Actions runs independent Frontend CI and Backend CI jobs on pushes to branches, pull requests targeting `main`, and manual dispatch. Both use Node 22, the root npm workspace lockfile, cached npm dependencies, lint, typecheck, tests, and production builds. Backend CI provisions a fresh PostgreSQL 16 service for each run, applies migrations, seeds it, and runs Prisma validation and database-backed tests. CI does not use Neon credentials. The backend test suite includes deterministic scoring, replay, and the 50-client WebSocket latency check.
+1. Install dependencies from the repository root:
 
-For equivalent local checks, use Node 22 and run `npm ci`, `npm run db:generate --workspace backend`, `npm exec --workspace backend -- prisma validate`, `npm run db:migrate --workspace backend`, `npm run db:seed --workspace backend`, then `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`. Set `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to an isolated local PostgreSQL database before the database steps; never point these verification commands at a production database.
+   ```sh
+   npm ci
+   ```
 
-Backend tests require an explicit `TEST_DATABASE_URL` pointing to an isolated local database whose name includes `test` or `_ci`; Neon URLs are rejected before tests load application environment files. Set it in the process environment, then set `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to the same local database before running `npm run db:migrate --workspace backend`, `npm run db:seed --workspace backend`, and `npm test`. On PowerShell, use `$env:TEST_DATABASE_URL='postgresql://test:test@localhost:5432/krikbuzz_test'; $env:DATABASE_URL=$env:TEST_DATABASE_URL; $env:DATABASE_URL_UNPOOLED=$env:TEST_DATABASE_URL` first.
+2. Copy `backend/.env.example` to `backend/.env`. Set `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, and a private `JWT_SECRET` with at least 32 characters. Keep this file out of Git.
 
-To require CI before merging, protect `main` in GitHub repository Settings → Branches (or Rulesets), require pull requests, and require the `Frontend CI` and `Backend CI` checks. Restrict direct pushes as appropriate for the repository.
+3. To create an administrator, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env`. The seed creates or updates that account. Public signup always creates fan accounts. `GEMINI_API_KEY` is optional; without a working key and quota, AI features report unavailable.
 
-## API
+4. Prepare the database and start both applications:
 
-- `GET /api/health`
-- `POST /api/auth/signup` with `{ "email", "password", "name" }`
-- `POST /api/auth/login` with `{ "email", "password" }`
-- `POST /api/matches/:id/predictions` with `{ "innings": 1, "over": 5, "bucket": "6-10" }` (fan bearer token required)
-- `GET /api/matches/:id/predictions` for the authenticated fan's current window and history
-- `GET /api/matches/:id/leaderboard` for the current match cycle
-- `POST /api/matches/:id/ask` with `{ "question": "..." }`; Gemini classifies the question and answers from stored match facts
-- `POST /api/matches/:id/chat` with `{ "text": "..." }` (bearer token required); messages are moderated before storage
-- `GET /api/matches/:id/chat?limit=50` for recent chat history
-- `GET /api/matches/:id/summaries` for persisted innings summaries
+   ```sh
+   npm run db:generate
+   npm run db:migrate
+   npm run db:seed
+   npm run dev
+   ```
 
-Prediction over numbers are one-based (`1`–`20`); ball notation remains zero-based (`0.1`–`19.6`). A window closes on the first delivery, including a wide or no-ball. Completed overs settle to 10, 3, or 0 points; incomplete innings overs are voided.
+5. Open <http://localhost:5173>. Vite serves the frontend on port 5173 and proxies requests to the backend on port 3000.
 
-Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before seeding to provision or promote the configured admin account. Public signup always creates a fan.
+Fans can create an account at `/signup`, sign in at `/login`, and open the live demo at `/matches/demo`. Administrators sign in through `/login` and are redirected to `/admin`.
 
-The demo T20 simulator starts with the API, persists each delivery and score snapshot, and streams committed deliveries over `/ws?matchId=demo&since=0`. Commentary and innings summaries process asynchronously; delayed AI commentary displays the deterministic delivery description. Set `GEMINI_API_KEY` and optionally `GEMINI_MODEL` in the backend environment to enable Gemini. Tests use mocked providers and do not make paid requests. AI events (`commentary_update`, `chat_message`, `innings_summary`) do not advance the ball replay sequence.
+## Project folders
+
+- `frontend/` — React match centre, fan pages and admin dashboard.
+- `backend/` — Express API, scoring engine, simulator, WebSocket hub and workers.
+- `backend/prisma/` — PostgreSQL schema, migrations and seed.
+- `document.md` — end-to-end explanation of the application and its data flows.
+
+## Checks
+
+```sh
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+Backend integration tests require a separate PostgreSQL test database configured with `TEST_DATABASE_URL`. Never point it at the application or Neon database.

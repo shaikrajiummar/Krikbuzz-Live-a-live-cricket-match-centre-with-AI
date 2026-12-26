@@ -9,7 +9,7 @@ type Personal = { window: Window; prediction: Prediction | null; history: Predic
 type Leaderboard = { cycle: number; leaderboard: Standing[] }
 type Event = { type: string; cycle?: number; innings?: number; over?: number; leaderboard?: Standing[] }
 
-export default function PredictionsPanel({ user, event }: { user: Fan; event: Event | null }) {
+export default function PredictionsPanel({ user, event, matchId = 'demo' }: { user: Fan; event: Event | null; matchId?: string }) {
   const [personal, setPersonal] = useState<Personal | null>(null)
   const [leaderboard, setLeaderboard] = useState<Standing[]>([])
   const [bucket, setBucket] = useState<'0-5' | '6-10' | '11+'>('0-5')
@@ -24,8 +24,8 @@ export default function PredictionsPanel({ user, event }: { user: Fan; event: Ev
       setLoading(true); setError('')
       try {
         const [standings, mine] = await Promise.all([
-          api.get<Leaderboard>('/matches/demo/leaderboard'),
-          user ? api.get<Personal>('/matches/demo/predictions') : Promise.resolve(null),
+          api.get<Leaderboard>(`/matches/${matchId}/leaderboard`),
+          user ? api.get<Personal>(`/matches/${matchId}/predictions`) : Promise.resolve(null),
         ])
         if (cancelled) return
         setLeaderboard(standings.leaderboard); setPersonal(mine)
@@ -33,7 +33,7 @@ export default function PredictionsPanel({ user, event }: { user: Fan; event: Ev
       finally { if (!cancelled) setLoading(false) }
     }
     void load(); return () => { cancelled = true }
-  }, [user, refresh])
+  }, [user, refresh, matchId])
 
   useEffect(() => {
     if (!event) return
@@ -45,7 +45,7 @@ export default function PredictionsPanel({ user, event }: { user: Fan; event: Ev
     if (!personal?.window.open) return
     setBusy(true); setError('')
     try {
-      await api.post('/matches/demo/predictions', { innings: personal.window.innings, over: personal.window.over, bucket })
+      await api.post(`/matches/${matchId}/predictions`, { innings: personal.window.innings, over: personal.window.over, bucket })
       setRefresh(value => value + 1)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Prediction could not be submitted') }
     finally { setBusy(false) }

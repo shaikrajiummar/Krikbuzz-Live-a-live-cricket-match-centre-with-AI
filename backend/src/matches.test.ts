@@ -1,12 +1,14 @@
 import jwt from "jsonwebtoken";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import request from "supertest";
+import { randomUUID } from "node:crypto";
 import { app } from "./app.js";
 import { prisma } from "./db.js";
 import { simulateDelivery } from "./simulator.js";
 
-const adminToken = () => jwt.sign({ sub: "phase2-test-admin", role: "ADMIN" }, process.env.JWT_SECRET!);
-const fanToken = () => jwt.sign({ sub: "phase2-test-fan", role: "FAN" }, process.env.JWT_SECRET!);
+const token = (userId: string, role: string) => jwt.sign({ sub: userId, role }, process.env.JWT_SECRET!);
+let fixtureUserIds: string[] = [];
+afterEach(async () => { await prisma.user.deleteMany({ where: { id: { in: fixtureUserIds } } }); fixtureUserIds = []; });
 
 describe("live match REST contracts on isolated PostgreSQL", () => {
   it("returns demo match, ordered ball replay, and scorecard", async () => {
@@ -28,10 +30,13 @@ describe("live match REST contracts on isolated PostgreSQL", () => {
   });
 
   it("allows only an admin to simulate a persisted delivery", async () => {
+    const fan = await prisma.user.create({ data: { email: `${randomUUID()}@test.example`, name: "Simulator fan", passwordHash: "test-only", role: "FAN" } });
+    const admin = await prisma.user.create({ data: { email: `${randomUUID()}@test.example`, name: "Simulator admin", passwordHash: "test-only", role: "ADMIN" } });
+    fixtureUserIds.push(fan.id, admin.id);
     const before = await prisma.match.findUniqueOrThrow({ where: { id: "demo" } });
     expect((await request(app).post("/api/matches/demo/simulate")).status).toBe(401);
-    expect((await request(app).post("/api/matches/demo/simulate").set("Authorization", `Bearer ${fanToken()}`)).status).toBe(403);
-    const response = await request(app).post("/api/matches/demo/simulate").set("Authorization", `Bearer ${adminToken()}`);
+    expect((await request(app).post("/api/matches/demo/simulate").set("Authorization", `Bearer ${token(fan.id, "FAN")}`)).status).toBe(403);
+    const response = await request(app).post("/api/matches/demo/simulate").set("Authorization", `Bearer ${token(admin.id, "ADMIN")}`);
     expect(response.status).toBe(201);
     expect(response.body.ball.seq).toBe(before.sequence + 1);
     const restarted = await simulateDelivery("demo");

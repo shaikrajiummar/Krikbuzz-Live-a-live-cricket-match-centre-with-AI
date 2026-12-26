@@ -2,6 +2,8 @@ import { z } from "zod";
 import { prisma } from "./db.js";
 import { AiFailure, generateStructured } from "./ai.js";
 import { broadcastMatchEvent } from "./websocket.js";
+import { safeErrorLabel } from "./safe-error.js";
+import { logEvent } from "./logger.js";
 
 const intentSchema = z.object({ intent: z.enum(["top_scorer", "top_wicket_taker", "score", "rates", "target", "boundaries", "last_over", "expensive_over", "batters", "recent", "result", "unsupported"]) });
 const moderationSchema = z.object({ allowed: z.boolean() });
@@ -22,8 +24,8 @@ export async function moderateAndStoreChat(matchId: string, userId: string, text
   if (!parsed.success || [...text].some((char) => char.charCodeAt(0) < 32 && !"\n\r\t".includes(char))) throw new FeatureError(400, "Message must be 1 to 500 plain text characters");
   consumeChat(userId);
   let result: z.infer<typeof moderationSchema>;
-  try { result = await generateStructured(`Classify whether this fan chat message contains abuse, hate, threat, or harassment. Return allowed false for any such content. Message: ${parsed.data}`, moderationSchema, 100); }
-  catch (error) { throw new FeatureError(503, error instanceof AiFailure ? `Moderation unavailable (${error.kind})` : "Moderation unavailable"); }
+  try { result = await generateStructured(`Classify whether this fan chat message contains abuse, hate, threat, or harassment. Return allowed false for any such content. Message: ${parsed.data}`, moderationSchema, 100, "interactive"); }
+  catch (error) { throw new FeatureError(503, error instanceof AiFailure ? `Chat moderation is temporarily unavailable (${error.kind}). Please retry shortly.` : "Chat moderation is temporarily unavailable. Please retry shortly."); }
   if (!result.allowed) throw new FeatureError(422, "Message was rejected by moderation");
   const message = await prisma.chatMessage.create({ data: { matchId, userId, body: parsed.data }, include: { user: { select: { name: true } } } });
   const resultMessage = { id: message.id, matchId, userId, name: message.user.name, text: message.body, createdAt: message.createdAt };
@@ -43,7 +45,7 @@ export async function askMatch(matchId: string, question: string) {
   const match = await prisma.match.findUnique({ where: { id: matchId } });
   if (!match) throw new FeatureError(404, "Match not found");
   let intent: z.infer<typeof intentSchema>;
-  try { intent = await generateStructured(`Classify this cricket question into one approved intent: top_scorer, top_wicket_taker, score, rates, target, boundaries, last_over, expensive_over, batters, recent, result, unsupported. Return only the intent. Question: ${q.data}`, intentSchema, 100); }
+  try { intent = await generateStructured(`Classify this cricket question into one approved intent: top_scorer, top_wicket_taker, score, rates, target, boundaries, last_over, expensive_over, batters, recent, result, unsupported. Return only the intent. Question: ${q.data}`, intentSchema, 100, "interactive"); }
   catch (error) { throw new FeatureError(503, error instanceof AiFailure ? `Question classification unavailable (${error.kind})` : "Question classification unavailable"); }
   if (intent.intent === "unsupported") throw new FeatureError(422, "I can answer questions about this match's score, batters, bowlers, overs, and results.");
   const state = (match.state && typeof match.state === "object" ? match.state : {}) as { cycle?: number; innings?: number; target?: number; totalRuns?: number; legalBalls?: number; striker?: { name?: string }; nonStriker?: { name?: string }; result?: { winner?: string; margin?: string } };
@@ -80,8 +82,15 @@ function safeSummary(text: string, facts: Record<string, unknown>) {
   const allowed = new Set(Object.values(facts).filter((value) => typeof value === "number").map(String));
   return [...text.matchAll(/\b\d+(?:\.\d+)?\b/g)].every(([value]) => allowed.has(value));
 }
-let worker: ReturnType<typeof setInterval> | null = null; let active = false;
+let worker: ReturnType<typeof setInterval> | null = null; let active = false; let lastWorkerErrorAt = 0;
+function logSummaryWorkerError(message: string, error: unknown) {
+  const now = Date.now();
+  if (now - lastWorkerErrorAt < 15_000) return;
+  lastWorkerErrorAt = now;
+  logEvent("error", message.replaceAll(" ", ".").toLowerCase(), { worker: "innings-summary", errorCode: safeErrorLabel(error) });
+}
 export function startSummaryWorker() {
+  logEvent("info", "worker.started", { worker: "innings-summary", intervalMs: 750 });
   const tick = async () => {
     if (active) return; active = true;
     try {
@@ -91,7 +100,7 @@ export function startSummaryWorker() {
         if (!claim.count) continue;
         const facts = row.facts as Record<string, unknown>;
         try {
-          const generated = await generateStructured(`Summarize this completed cricket innings using only these verified facts. Exactly three highlights. Facts: ${JSON.stringify(facts)}`, summarySchema, 500);
+          const generated = await generateStructured(`Summarize this completed cricket innings using only these verified facts. Exactly three highlights. Facts: ${JSON.stringify(facts)}`, summarySchema, 500, "summary");
           if (![generated.summary, ...generated.highlights].every((item) => safeSummary(item, facts))) throw new Error("Unverified numeric fact");
           await prisma.inningsSummary.update({ where: { id: row.id }, data: { content: generated.summary, highlights: generated.highlights, status: "AI", claimedAt: null } });
         } catch {
@@ -102,10 +111,10 @@ export function startSummaryWorker() {
         const saved = await prisma.inningsSummary.findUnique({ where: { id: row.id } });
         if (saved) broadcastMatchEvent(row.innings.matchId, { type: "innings_summary", matchId: row.innings.matchId, cycle: row.innings.cycle, innings: row.innings.number, summary: saved.content, highlights: saved.highlights, source: saved.status.toLowerCase() });
       }
-    } catch { /* next tick retries persisted pending work */ }
+    } catch (error) { logSummaryWorkerError("Innings summary worker tick failed", error); }
     finally { active = false; }
   };
-  void prisma.inningsSummary.updateMany({ where: { status: "PROCESSING" }, data: { status: "PENDING", claimedAt: null } }).finally(() => void tick());
+  void prisma.inningsSummary.updateMany({ where: { status: "PROCESSING" }, data: { status: "PENDING", claimedAt: null } }).then(() => void tick()).catch((error) => logSummaryWorkerError("Innings summary recovery failed", error));
   worker = setInterval(() => void tick(), 750); worker.unref();
   return () => { if (worker) clearInterval(worker); worker = null; };
 }

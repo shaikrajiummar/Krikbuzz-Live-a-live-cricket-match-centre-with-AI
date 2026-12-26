@@ -9,8 +9,8 @@ import { prisma } from "./db.js";
 const signupSchema = z.object({ email: z.email(), password: z.string().min(8), name: z.string().trim().min(1).max(80) });
 const loginSchema = z.object({ email: z.email(), password: z.string().min(1) });
 const jwtSecret = () => {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error("JWT_SECRET is required");
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret || secret.length < 32) throw new Error("JWT_SECRET must contain at least 32 characters");
   return secret;
 };
 
@@ -26,7 +26,12 @@ export async function signup(req: Request, res: Response) {
   const exists = await prisma.user.findUnique({ where: { email } });
   if (exists) return res.status(409).json({ error: "Email is already registered" });
   const passwordHash = await argon2.hash(parsed.data.password, { type: argon2.argon2id });
-  const user = await prisma.user.create({ data: { email, name: parsed.data.name, passwordHash, role: "FAN" } });
+  let user;
+  try { user = await prisma.user.create({ data: { email, name: parsed.data.name, passwordHash, role: "FAN" } }); }
+  catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") return res.status(409).json({ error: "Email is already registered" });
+    throw error;
+  }
   return res.status(201).json({ token: issueToken(user), user: { id: user.id, email: user.email, name: user.name, role: user.role } });
 }
 
@@ -53,7 +58,11 @@ export function authenticate(req: AuthRequest, res: Response, next: NextFunction
 
 export function requireRole(role: "ADMIN" | "FAN") {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
-    if (req.user?.role !== role) return res.status(403).json({ error: "Insufficient role" });
-    return next();
+    if (!req.user) return res.status(401).json({ error: "Authentication required" });
+    void prisma.user.findUnique({ where: { id: req.user.id }, select: { role: true } }).then((user) => {
+      if (!user) return res.status(401).json({ error: "Account no longer exists" });
+      if (user.role !== req.user?.role || user.role !== role) return res.status(403).json({ error: "Insufficient role" });
+      return next();
+    }).catch(next);
   };
 }

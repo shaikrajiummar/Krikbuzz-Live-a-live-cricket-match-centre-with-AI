@@ -4,6 +4,9 @@ import { z } from "zod";
 import { prisma } from "./db.js";
 import { currentPredictionWindow, getLeaderboard } from "./predictions.js";
 import type { CommittedBall } from "./simulator.js";
+import { originAllowed } from "./origins.js";
+import { logEvent } from "./logger.js";
+import { safeErrorLabel } from "./safe-error.js";
 
 export type WebSocketBall = CommittedBall;
 export interface ReplayStorage {
@@ -122,6 +125,7 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
   const upgrade = (req: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     if (pathname !== "/ws") { socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
+    if (!originAllowed(req.headers.origin)) { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   };
   server.on("upgrade", upgrade);
@@ -134,8 +138,9 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
     peers.add(sub); subscriptions.set(sub.matchId, peers);
     alive.set(socket, true);
     socket.on("pong", () => alive.set(socket, true));
-    socket.on("close", () => remove(sub));
-    socket.on("error", () => remove(sub));
+    logEvent("info", "websocket.connected", { matchId: sub.matchId, since: sub.lastSeq, clients: peers.size });
+    socket.on("close", (code) => { logEvent("info", "websocket.disconnected", { matchId: sub.matchId, code, clients: Math.max(0, peers.size - 1) }); remove(sub); });
+    socket.on("error", (error) => { logEvent("warn", "websocket.client_error", { matchId: sub.matchId, errorCode: safeErrorLabel(error) }); remove(sub); });
     void (async () => {
       const sequence = await storage.getSequence(sub.matchId);
       if (sequence === null) { closeWithError(socket, 404, "Match not found"); remove(sub); return; }
@@ -152,7 +157,7 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
       }
       sub.replaying = false;
       await drain(sub);
-    })().catch(() => { closeWithError(socket, 500, "Unable to replay deliveries"); remove(sub); });
+    })().catch((error) => { logEvent("error", "websocket.replay.failed", { matchId: sub.matchId, errorCode: safeErrorLabel(error) }); closeWithError(socket, 500, "Unable to replay deliveries"); remove(sub); });
   });
 
   const hub = {
@@ -168,12 +173,14 @@ export function createMatchWebSocketHub(server: Server, storage: ReplayStorage =
         if (!sub.closed && sub.socket.readyState === WebSocket.OPEN) sub.socket.send(JSON.stringify(event));
       }
     },
+    clientCount() { return [...subscriptions.values()].reduce((total, peers) => total + peers.size, 0); },
     close() { clearInterval(heartbeat); server.off("upgrade", upgrade); for (const peers of subscriptions.values()) for (const sub of peers) sub.socket.close(1001, "Server closing"); wss.close(); },
   };
   activeHub = hub;
   return hub;
 }
 
-let activeHub: { broadcast: (ball: WebSocketBall) => void; broadcastEvent: (matchId: string, event: Record<string, unknown>) => void } | null = null;
+let activeHub: { broadcast: (ball: WebSocketBall) => void; broadcastEvent: (matchId: string, event: Record<string, unknown>) => void; clientCount: () => number } | null = null;
 export function broadcastBall(ball: WebSocketBall) { activeHub?.broadcast(ball); }
 export function broadcastMatchEvent(matchId: string, event: Record<string, unknown>) { activeHub?.broadcastEvent(matchId, event); }
+export function connectedClientCount() { return activeHub?.clientCount() ?? 0; }
