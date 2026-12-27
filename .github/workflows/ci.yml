@@ -29,7 +29,8 @@ jobs:
       - run: npm ci
       - run: npm run lint --workspace frontend
       - run: npm run typecheck --workspace frontend
-      - run: npm test --workspace frontend
+      - name: Frontend unit and component tests
+        run: npm test --workspace frontend
       - run: npm run build --workspace frontend
 
   backend-ci:
@@ -69,5 +70,8 @@ jobs:
       - run: npm run db:seed --workspace backend
       - run: npm run lint --workspace backend
       - run: npm run typecheck --workspace backend
-      - run: npm test --workspace backend
+      - name: Backend unit tests (scoring, AI, test isolation)
+        run: npm exec --workspace backend -- vitest run src/scoring.test.ts src/ai.test.ts src/test-database.test.ts
+      - name: Backend integration and regression tests
+        run: npm test --workspace backend
       - run: npm run build --workspace backend
