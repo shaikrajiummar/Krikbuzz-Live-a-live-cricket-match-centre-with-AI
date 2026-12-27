@@ -43,8 +43,41 @@ describe("imported match centre rendering", () => {
     expect(host.textContent).toContain("Validated delivery-by-delivery data is unavailable");
     for (const section of ["Overview", "Scorecard", "Commentary", "Predictions", "Leaderboard", "Fan Chat", "Ask the Match"]) expect(host.textContent).toContain(section);
     expect(host.textContent).toContain("Predictions are paused");
-    expect(host.textContent).toContain("Leaderboard points require completed");
+    expect(host.textContent).toContain("Existing settled results remain listed below");
+    expect(host.textContent).toContain("No settled predictions for this match yet.");
     expect(host.textContent).toContain("Powered by SportScore");
+    await act(async () => root.unmount());
+  });
+
+  it("shows scheduled external prediction markets and submits a match outcome", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    let posted: { url: string; body: unknown } | null = null;
+    const markets = { lockAt: new Date(Date.now() + 30 * 60_000).toISOString(), matchWinner: { open: true, reason: null, selections: ["HOME_WIN", "AWAY_WIN", "TIE"], labels: { HOME_WIN: "Australia win", AWAY_WIN: "New Zealand win", TIE: "Tie" } }, firstInningsTotal: { open: true, reason: null, buckets: ["0-119", "120-149", "150-179", "180-209", "210+"] } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") { posted = { url, body: JSON.parse(String(init.body)) as unknown }; return new Response(JSON.stringify({ prediction: { status: "OPEN" } }), { status: 201, headers: { "Content-Type": "application/json" } }); }
+      const body = url.endsWith(`/matches/${matchId}`)
+        ? { match: { id: matchId, source: "EXTERNAL", format: "T20", status: "SCHEDULED", sequence: 0, scheduledAt: new Date(Date.now() + 60 * 60_000).toISOString(), teams: { home: { name: "Australia" }, away: { name: "New Zealand" } }, stale: false }, score: { ...score, imported: { home: "—", away: "—", statusText: "Scheduled", competition: "T20 series" } }, deliveryCoverage: false }
+        : url.endsWith(`/matches/${matchId}/predictions/markets`) ? { markets }
+        : url.endsWith(`/matches/${matchId}/predictions`) ? { markets, history: [], currentUserRank: null }
+        : url.includes("/leaderboard") ? { leaderboard: [] }
+        : url.includes("/scorecard") ? { scorecards: [] }
+        : url.includes("/balls") ? { balls: [] }
+        : url.includes("/chat") ? { messages: [] }
+        : { summaries: [] };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    await act(async () => { root.render(<MemoryRouter><MatchCentre matchId={matchId} user={{ name: "Fan", role: "FAN" }} logout={() => undefined}/></MemoryRouter>); await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(host.textContent).toContain("Match winner");
+    expect(host.textContent).toContain("First innings total");
+    expect(host.textContent).toContain("210+");
+    expect(host.textContent).toContain("Your match rank: Not ranked yet");
+    const winnerOption = [...host.querySelectorAll("button")].find(button => button.textContent === "Australia win")!;
+    await act(async () => winnerOption.click());
+    const submit = [...host.querySelectorAll("button")].find(button => button.textContent === "Submit match winner")!;
+    await act(async () => { submit.click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+    expect(posted).toEqual({ url: `/api/matches/${matchId}/predictions/winner`, body: { selection: "HOME_WIN" } });
     await act(async () => root.unmount());
   });
 });

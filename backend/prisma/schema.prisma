@@ -36,6 +36,11 @@ enum PredictionStatus {
   VOID
 }
 
+enum MatchPredictionKind {
+  MATCH_WINNER
+  FIRST_INNINGS_TOTAL
+}
+
 enum CommentaryStatus {
   PENDING
   PROCESSING
@@ -57,6 +62,7 @@ model User {
   name         String
   role         Role          @default(FAN)
   predictions  Prediction[]
+  matchPredictions MatchPrediction[]
   chatMessages ChatMessage[]
   createdAt    DateTime      @default(now())
 }
@@ -78,6 +84,7 @@ model Match {
   externalScore Json?
   innings     Innings[]
   balls       Ball[]
+  matchPredictions MatchPrediction[]
   chatMessages ChatMessage[]
   createdAt   DateTime   @default(now())
   @@unique([externalProvider, externalId])
@@ -142,6 +149,25 @@ model Prediction {
   @@unique([userId, inningsId, overNumber])
   @@index([inningsId, status, overNumber])
   @@index([inningsId, points])
+}
+
+model MatchPrediction {
+  id          String   @id @default(cuid())
+  userId      String
+  matchId     String
+  kind        MatchPredictionKind
+  inningsNumber Int    @default(0)
+  selection   String
+  status      PredictionStatus @default(OPEN)
+  correct     Boolean?
+  points      Int      @default(0)
+  settledAt   DateTime?
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match       Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  @@unique([userId, matchId, kind, inningsNumber])
+  @@index([matchId, kind, status])
+  @@index([matchId, points])
 }
 
 model ChatMessage {

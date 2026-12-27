@@ -4,6 +4,7 @@ import { AiFailure, generateStructured } from "./ai.js";
 import { broadcastMatchEvent } from "./websocket.js";
 import { safeErrorLabel } from "./safe-error.js";
 import { logEvent } from "./logger.js";
+import { externalSnapshotFacts, externalSnapshotSignature } from "./external-snapshot-facts.js";
 
 const intentSchema = z.object({ intent: z.enum(["top_scorer", "top_wicket_taker", "score", "rates", "target", "boundaries", "last_over", "expensive_over", "batters", "recent", "result", "unsupported"]) });
 const moderationSchema = z.object({ allowed: z.boolean() });
@@ -121,8 +122,8 @@ export function queueExternalSnapshotUpdate(matchId: string) {
       const match = await prisma.match.findUnique({ where: { id: matchId }, select: { source: true, teams: true, status: true, externalScore: true } });
       if (!match || match.source !== "EXTERNAL" || !match.externalScore || typeof match.externalScore !== "object") return;
       const external = match.externalScore as Record<string, unknown>;
-      const facts = { competition: external.competition, status: external.statusText, teams: match.teams, homeScore: external.homeScore, awayScore: external.awayScore, result: external.result, scorecard: external.scorecard };
-      const signature = JSON.stringify(facts);
+      const facts = externalSnapshotFacts(external, match.teams);
+      const signature = externalSnapshotSignature(external, match.teams);
       const previous = external.aiSnapshotUpdate as { signature?: string } | undefined;
       if (previous?.signature === signature) return;
       const inningsFacts = Array.isArray(facts.scorecard) ? facts.scorecard : [];
@@ -132,8 +133,7 @@ export function queueExternalSnapshotUpdate(matchId: string) {
       const latest = await prisma.match.findUnique({ where: { id: matchId }, select: { source: true, externalScore: true } });
       if (!latest || latest.source !== "EXTERNAL" || !latest.externalScore || typeof latest.externalScore !== "object") return;
       const latestScore = latest.externalScore as Record<string, unknown>;
-      const latestFacts = { competition: latestScore.competition, status: latestScore.statusText, teams: match.teams, homeScore: latestScore.homeScore, awayScore: latestScore.awayScore, result: latestScore.result, scorecard: latestScore.scorecard };
-      if (JSON.stringify(latestFacts) !== signature) { retryLatest = true; return; }
+      if (externalSnapshotSignature(latestScore, match.teams) !== signature) { retryLatest = true; return; }
       const update = { summary: generated.summary, highlights: generated.highlights, inningsSummaries: generated.inningsSummaries, signature, generatedAt: new Date().toISOString(), source: "ai" };
       const saved = await prisma.match.updateMany({ where: { id: matchId, source: "EXTERNAL", externalScore: { equals: latestScore as never } }, data: { externalScore: { ...latestScore, aiSnapshotUpdate: update } as never } });
       if (!saved.count) { retryLatest = true; return; }
@@ -184,10 +184,11 @@ export function startSummaryWorker() {
 }
 
 export async function summaries(matchId: string) {
-  const match = await prisma.match.findUnique({ where: { id: matchId }, select: { source: true, externalScore: true } });
+  const match = await prisma.match.findUnique({ where: { id: matchId }, select: { source: true, externalScore: true, teams: true } });
   if (match?.source === "EXTERNAL") {
     const external = match.externalScore && typeof match.externalScore === "object" ? match.externalScore as Record<string, unknown> : {};
-    return { summaries: [], snapshotUpdate: external.aiSnapshotUpdate ?? null };
+    const update = external.aiSnapshotUpdate as { signature?: string } | undefined;
+    return { summaries: [], snapshotUpdate: update?.signature === externalSnapshotSignature(external, match.teams) ? update : null };
   }
   const rows = await prisma.inningsSummary.findMany({ where: { innings: { matchId } }, include: { innings: true }, orderBy: [{ innings: { cycle: "desc" } }, { innings: { number: "desc" } }] });
   return { summaries: rows.map((row) => ({ cycle: row.innings.cycle, innings: row.innings.number, summary: row.content, highlights: row.highlights, status: row.status.toLowerCase() })), snapshotUpdate: null };

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { app } from "./app.js";
 import { prisma } from "./db.js";
 import { simulateDelivery } from "./simulator.js";
+import { reconcileExternalPredictions } from "./predictions.js";
 
 const token = (userId: string, role: string) => jwt.sign({ sub: userId, role }, process.env.JWT_SECRET!);
 let fixtureUserIds: string[] = [];
@@ -66,6 +67,57 @@ describe("live match REST contracts on isolated PostgreSQL", () => {
       expect((await request(app).post(`/api/matches/${id}/predictions`).set("Authorization", `Bearer ${token(fan.id, "FAN")}`).send({ innings: 1, over: 1, bucket: "0-5" })).status).toBe(409);
       expect((await request(app).get(`/api/matches/${id}/scorecard`)).body.scorecards).toMatchObject([{ battingTeam: "Example Home", runs: 81, batters: [{ name: "Example Batter", runs: 44, balls: 31 }], bowlers: [{ name: "Example Bowler", runs: 81, wickets: 2 }] }]);
       expect((await request(app).post(`/api/matches/${id}/simulate`).set("Authorization", `Bearer ${token("not-used", "ADMIN")}`)).status).toBe(401);
+    } finally { await prisma.match.delete({ where: { id } }); }
+  });
+
+  it("accepts pre-match outcome and innings predictions once, then settles from confirmed SportScore results", async () => {
+    const id = `sportscore-prediction-${randomUUID()}`;
+    const fan = await prisma.user.create({ data: { email: `${randomUUID()}@test.example`, name: "Prediction fan", passwordHash: "test-only", role: "FAN" } });
+    fixtureUserIds.push(fan.id);
+    await prisma.match.create({ data: { id, format: "T20", status: "SCHEDULED", source: "EXTERNAL", externalProvider: "SPORTSCORE", externalId: id, scheduledAt: new Date(Date.now() + 60 * 60_000), teams: { home: { name: "Australia" }, away: { name: "New Zealand" } }, externalScore: { status: "scheduled", statusText: "Scheduled", homeScore: "—", awayScore: "—", result: null, winner: null, scorecard: [], homeInnings: [], awayInnings: [] } } });
+    try {
+      const markets = await request(app).get(`/api/matches/${id}/predictions/markets`);
+      expect(markets.body.markets.matchWinner.open).toBe(true);
+      expect(markets.body.markets.firstInningsTotal.buckets).toEqual(["0-119", "120-149", "150-179", "180-209", "210+"]);
+      const auth = `Bearer ${token(fan.id, "FAN")}`;
+      const winner = await Promise.all([1, 2].map(() => request(app).post(`/api/matches/${id}/predictions/winner`).set("Authorization", auth).send({ selection: "HOME_WIN" })));
+      expect(winner.map(response => response.status).sort()).toEqual([201, 409]);
+      expect((await request(app).post(`/api/matches/${id}/predictions/first-innings-total`).set("Authorization", auth).send({ bucket: "150-179" })).status).toBe(201);
+      expect((await request(app).post(`/api/matches/${id}/predictions/first-innings-total`).set("Authorization", auth).send({ bucket: "150-179" })).status).toBe(409);
+      await prisma.match.update({ where: { id }, data: { status: "COMPLETED", externalScore: { status: "finished", statusText: "Finished", homeScore: "160/7", awayScore: "100/10", result: "Australia won by 60 runs", winner: "home", scorecard: [{ inning: 1, batting_runs: 160 }, { inning: 2, batting_runs: 100 }] } } });
+      await reconcileExternalPredictions(id);
+      await reconcileExternalPredictions(id);
+      const personal = await request(app).get(`/api/matches/${id}/predictions`).set("Authorization", auth);
+      expect(personal.body.history).toHaveLength(2);
+      expect(personal.body.history.every((prediction: { status: string; points: number }) => prediction.status === "SETTLED" && prediction.points === 10)).toBe(true);
+      expect((await request(app).get(`/api/matches/${id}/leaderboard`)).body.leaderboard).toMatchObject([{ name: "Prediction fan", totalPoints: 20, totalSettledPredictions: 2, correctPredictions: 2 }]);
+    } finally { await prisma.match.delete({ where: { id } }); }
+  }, 30_000);
+
+  it("voids pre-match predictions when SportScore confirms an abandoned match", async () => {
+    const id = `sportscore-abandoned-${randomUUID()}`;
+    const fan = await prisma.user.create({ data: { email: `${randomUUID()}@test.example`, name: "Abandoned fan", passwordHash: "test-only", role: "FAN" } });
+    fixtureUserIds.push(fan.id);
+    await prisma.match.create({ data: { id, format: "ODI", status: "SCHEDULED", source: "EXTERNAL", externalProvider: "SPORTSCORE", externalId: id, scheduledAt: new Date(Date.now() + 60 * 60_000), teams: { home: { name: "Home" }, away: { name: "Away" } }, externalScore: { status: "scheduled", statusText: "Scheduled", scorecard: [] } } });
+    try {
+      const auth = `Bearer ${token(fan.id, "FAN")}`;
+      expect((await request(app).post(`/api/matches/${id}/predictions/winner`).set("Authorization", auth).send({ selection: "DRAW" })).status).toBe(400);
+      expect((await request(app).post(`/api/matches/${id}/predictions/winner`).set("Authorization", auth).send({ selection: "HOME_WIN" })).status).toBe(201);
+      await prisma.match.update({ where: { id }, data: { status: "COMPLETED", externalScore: { status: "abandoned", statusText: "Abandoned", result: null, winner: null, scorecard: [] } } });
+      await reconcileExternalPredictions(id);
+      const personal = await request(app).get(`/api/matches/${id}/predictions`).set("Authorization", auth);
+      expect(personal.body.history[0]).toMatchObject({ status: "VOID", points: 0 });
+    } finally { await prisma.match.delete({ where: { id } }); }
+  }, 30_000);
+
+  it("keeps postponed match markets closed until SportScore confirms a new start", async () => {
+    const id = `sportscore-postponed-${randomUUID()}`;
+    await prisma.match.create({ data: { id, format: "ODI", status: "SCHEDULED", source: "EXTERNAL", externalProvider: "SPORTSCORE", externalId: id, scheduledAt: new Date(Date.now() + 60 * 60_000), teams: { home: { name: "Home" }, away: { name: "Away" } }, externalScore: { status: "postponed", statusText: "Postponed", scorecard: [] } } });
+    try {
+      const markets = (await request(app).get(`/api/matches/${id}/predictions/markets`)).body.markets;
+      expect(markets.matchWinner).toMatchObject({ open: false });
+      expect(markets.matchWinner.reason).toContain("postponed");
+      expect(markets.firstInningsTotal.open).toBe(false);
     } finally { await prisma.match.delete({ where: { id } }); }
   });
 });
