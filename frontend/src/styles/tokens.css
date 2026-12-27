@@ -1,0 +1,100 @@
+/* Krikbuzz Live Design Tokens — Light & Dark Mode (WCAG AA compliant) */
+
+:root {
+  color-scheme: light;
+
+  /* Brand Palette — Cricket Emerald */
+  --kb-brand-50: #effaf3;
+  --kb-brand-100: #d8f3e3;
+  --kb-brand-200: #b2e6c8;
+  --kb-brand-500: #16824b;
+  --kb-brand-600: #0f6b3e;
+  --kb-brand-700: #075c3c;
+  --kb-brand-800: #06472f;
+  --kb-brand-900: #053322;
+  --kb-accent: #d4ef9a;
+
+  /* Surfaces & Text (Light) */
+  --kb-bg: #f3f6f4;
+  --kb-surface: #ffffff;
+  --kb-surface-elevated: #ffffff;
+  --kb-surface-muted: #f7faf8;
+  --kb-surface-subtle: #edf2ee;
+  --kb-header-bg: #075c3c;
+  --kb-header-fg: #ffffff;
+
+  --kb-text: #13211a;
+  --kb-text-secondary: #3c4f44;
+  --kb-text-muted: #55685d; /* >= 5.5:1 on white */
+  --kb-border: #d9e2dc;
+  --kb-border-subtle: #e7ede9;
+
+  /* Semantic Status */
+  --kb-live: #15803d;
+  --kb-live-bg: #dcfce7;
+  --kb-live-dot: #22c55e;
+  --kb-warn: #92400e;
+  --kb-warn-bg: #fef3c7;
+  --kb-danger: #b42318;
+  --kb-danger-bg: #fee4e2;
+  --kb-info: #0f6b3e;
+  --kb-info-bg: #e8f5ee;
+
+  /* Elevation & Radii */
+  --kb-shadow-xs: 0 1px 2px rgba(10, 35, 22, 0.05);
+  --kb-shadow-sm: 0 4px 12px rgba(10, 35, 22, 0.06);
+  --kb-shadow-md: 0 12px 32px rgba(10, 35, 22, 0.08);
+  --kb-focus-ring: #16a34a;
+
+  /* Backwards-compatible aliases */
+  --green: var(--kb-brand-700);
+  --ink: var(--kb-text);
+  --muted: var(--kb-text-muted);
+  --line: var(--kb-border);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --kb-bg: #0b1410;
+  --kb-surface: #121f19;
+  --kb-surface-elevated: #172820;
+  --kb-surface-muted: #101b16;
+  --kb-surface-subtle: #1c2e25;
+  --kb-header-bg: #0a2419;
+  --kb-header-fg: #f0f7f3;
+
+  --kb-text: #eef5f0;
+  --kb-text-secondary: #c5d6cb;
+  --kb-text-muted: #93aa9b; /* >= 5.2:1 on #121f19 */
+  --kb-border: #253b30;
+  --kb-border-subtle: #1b2d24;
+
+  --kb-brand-50: #0f2c1f;
+  --kb-brand-100: #163d2b;
+  --kb-brand-500: #34d399;
+  --kb-brand-600: #10b981;
+  --kb-brand-700: #10b981;
+  --kb-accent: #bef264;
+
+  --kb-live: #4ade80;
+  --kb-live-bg: rgba(34, 197, 94, 0.16);
+  --kb-live-dot: #4ade80;
+  --kb-warn: #fbbf24;
+  --kb-warn-bg: rgba(245, 158, 11, 0.16);
+  --kb-danger: #f87171;
+  --kb-danger-bg: rgba(239, 68, 68, 0.16);
+  --kb-info: #6ee7b7;
+  --kb-info-bg: rgba(16, 185, 129, 0.16);
+
+  --kb-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --kb-shadow-sm: 0 6px 18px rgba(0, 0, 0, 0.32);
+  --kb-shadow-md: 0 16px 40px rgba(0, 0, 0, 0.42);
+  --kb-focus-ring: #34d399;
+
+  --green: #34d399;
+  --ink: var(--kb-text);
+  --muted: var(--kb-text-muted);
+  --line: var(--kb-border);
+}
+
