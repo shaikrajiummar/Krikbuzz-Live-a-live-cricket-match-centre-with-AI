@@ -9,7 +9,7 @@ type Personal = { window: Window; prediction: Prediction | null; history: Predic
 type Leaderboard = { cycle: number; leaderboard: Standing[] }
 type Event = { type: string; cycle?: number; innings?: number; over?: number; leaderboard?: Standing[] }
 
-export default function PredictionsPanel({ user, event, matchId = 'demo' }: { user: Fan; event: Event | null; matchId?: string }) {
+export default function PredictionsPanel({ user, event, matchId = 'demo', available = true, unavailableReason = 'Verified delivery data is unavailable for this match.' }: { user: Fan; event: Event | null; matchId?: string; available?: boolean; unavailableReason?: string }) {
   const [personal, setPersonal] = useState<Personal | null>(null)
   const [leaderboard, setLeaderboard] = useState<Standing[]>([])
   const [bucket, setBucket] = useState<'0-5' | '6-10' | '11+'>('0-5')
@@ -25,7 +25,7 @@ export default function PredictionsPanel({ user, event, matchId = 'demo' }: { us
       try {
         const [standings, mine] = await Promise.all([
           api.get<Leaderboard>(`/matches/${matchId}/leaderboard`),
-          user ? api.get<Personal>(`/matches/${matchId}/predictions`) : Promise.resolve(null),
+          user && available ? api.get<Personal>(`/matches/${matchId}/predictions`) : Promise.resolve(null),
         ])
         if (cancelled) return
         setLeaderboard(standings.leaderboard); setPersonal(mine)
@@ -33,7 +33,7 @@ export default function PredictionsPanel({ user, event, matchId = 'demo' }: { us
       finally { if (!cancelled) setLoading(false) }
     }
     void load(); return () => { cancelled = true }
-  }, [user, refresh, matchId])
+  }, [user, refresh, matchId, available])
 
   useEffect(() => {
     if (!event) return
@@ -60,7 +60,7 @@ export default function PredictionsPanel({ user, event, matchId = 'demo' }: { us
   return <section className="prediction-layout" id="predictions" aria-label="Fan predictions and leaderboard">
     <article className="match-panel prediction-panel">
       <div className="panel-title"><div><span className="panel-overline">FAN PREDICTIONS</span><h2>Predict the over</h2></div></div>
-      {loading ? <div className="empty-inline" role="status">Loading prediction window…</div> : error && !personal ? <div className="prediction-error" role="alert">{error}</div> : !user ? <div className="prediction-login">Sign in to make a prediction.<a href="/login">Sign in</a></div> : personal && <>
+      {!available ? <div className="empty-inline prediction-unavailable" role="status">Predictions are paused: {unavailableReason}</div> : loading ? <div className="empty-inline" role="status">Loading prediction window…</div> : error && !personal ? <div className="prediction-error" role="alert">{error}</div> : !user ? <div className="prediction-login">Sign in to make a prediction.<a href="/login">Sign in</a></div> : personal && <>
         <p className="prediction-window">Cycle {personal.window.cycle} · Innings {personal.window.innings} · Over {personal.window.over}<small>Overs are numbered 1–20; a window closes on its first delivery.</small></p>
         {state && <p className={`prediction-state ${prediction?.status.toLowerCase()}`}>{state}{prediction?.overRuns !== null && prediction?.overRuns !== undefined ? ` · ${prediction.overRuns} runs` : ''}</p>}
         {!prediction && personal.window.open && <>
@@ -78,7 +78,7 @@ export default function PredictionsPanel({ user, event, matchId = 'demo' }: { us
 
     <article className="match-panel leaderboard-panel" id="leaderboard">
       <div className="panel-title"><div><span className="panel-overline">CURRENT CYCLE</span><h2>Leaderboard</h2></div></div>
-      {loading ? <div className="empty-inline" role="status">Loading leaderboard…</div> : leaderboard.length === 0 ? <div className="empty-inline">No settled predictions yet. Be first to play.</div> : <ol className="leaderboard-list">{leaderboard.map(row => <li key={`${row.rank}-${row.name}`}><b className="leader-rank">{row.rank}</b><span className="leader-name">{row.name}{user?.name === row.name && <small>YOU</small>}</span><span className="leader-points">{row.totalPoints}<small> pts · {row.correctPredictions}/{row.totalSettledPredictions} correct</small></span></li>)}</ol>}
+      {!available ? <div className="empty-inline prediction-unavailable" role="status">Leaderboard points require completed, verified over deliveries. No runs are inferred from score snapshots.</div> : loading ? <div className="empty-inline" role="status">Loading leaderboard…</div> : error ? <div className="prediction-error" role="alert">{error}</div> : leaderboard.length === 0 ? <div className="empty-inline">No settled predictions yet. Be first to play.</div> : <ol className="leaderboard-list">{leaderboard.map(row => <li key={`${row.rank}-${row.name}`}><b className="leader-rank">{row.rank}</b><span className="leader-name">{row.name}{user?.name === row.name && <small>YOU</small>}</span><span className="leader-points">{row.totalPoints}<small> pts · {row.correctPredictions}/{row.totalSettledPredictions} correct</small></span></li>)}</ol>}
     </article>
   </section>
 }

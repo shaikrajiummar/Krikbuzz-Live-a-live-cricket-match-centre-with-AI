@@ -3,14 +3,18 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createMatchWebSocketHub, type ReplayStorage, type WebSocketBall } from "./websocket.js";
 import { initialInnings, scoreView } from "./scoring.js";
+import { randomUUID } from "node:crypto";
+import { prisma } from "./db.js";
 
 const teams = { IND: { name: "India", players: Array.from({ length: 11 }, (_, i) => `I${i}`) }, AUS: { name: "Australia", players: Array.from({ length: 11 }, (_, i) => `A${i}`) } };
 function ball(seq: number): WebSocketBall { return { seq, matchId: "demo", innings: 1, cycle: 1, over: "0.1", delivery: { kind: "ball", batterRuns: 1, runs: 1, legal: true, extras: { wides: 0, noBalls: 0, byes: 0, legByes: 0 }, wicket: null }, score: scoreView(initialInnings(teams)), createdAt: new Date() }; }
 const hubs: Array<{ close: () => void }> = [];
 const servers: ReturnType<typeof createServer>[] = [];
+const externalMatches: string[] = [];
 afterEach(async () => {
   for (const hub of hubs.splice(0)) hub.close();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  if (externalMatches.length) await prisma.match.deleteMany({ where: { id: { in: externalMatches.splice(0) } } });
 });
 async function start(storage: ReplayStorage) {
   const server = createServer(); servers.push(server);
@@ -124,6 +128,28 @@ describe("match WebSocket", () => {
     });
     expect(events.filter((event) => event.type === "ball").map((event) => event.seq)).toEqual([1]);
     expect(events.map((event) => event.type)).toContain("prediction_locked");
+    socket.close();
+  });
+
+  it("reconnects to external score snapshots without trying simulated prediction replay", async () => {
+    const id = `sportscore-ws-${randomUUID()}`;
+    externalMatches.push(id);
+    await prisma.match.create({ data: { id, format: "Cricket", status: "LIVE", source: "EXTERNAL", externalProvider: "SPORTSCORE", externalId: id, teams: { home: { name: "Home" }, away: { name: "Away" } }, externalScore: { homeScore: "24/1", awayScore: "—", statusText: "Live", competition: "Cup", ballCoverage: false } } });
+    const server = createServer(); servers.push(server);
+    const hub = createMatchWebSocketHub(server); hubs.push(hub);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("No test server address");
+    const socket = new WebSocket(`ws://127.0.0.1:${address.port}/ws?matchId=${id}&since=0`);
+    const received = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("External match did not remain connected")), 1_000);
+      socket.on("message", raw => { const event = JSON.parse(raw.toString()) as { type: string }; if (event.type === "score_update") { clearTimeout(timer); resolve(event.type); } });
+      socket.once("error", reject);
+      socket.once("close", (code, reason) => { if (code !== 1000) { clearTimeout(timer); reject(new Error(reason.toString())); } });
+    });
+    await open(socket);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    hub.broadcastEvent(id, { type: "score_update", matchId: id });
+    expect(await received).toBe("score_update");
     socket.close();
   });
 });

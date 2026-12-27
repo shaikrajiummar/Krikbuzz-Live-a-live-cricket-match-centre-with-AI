@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { generateStructured, setAiProviderForTests, AiFailure } from "./ai.js";
+import { generateStructured, setAiProviderForTests, setAiProvidersForTests, AiFailure } from "./ai.js";
 import { z } from "zod";
 
 const schema = z.object({ answer: z.string().min(1) });
@@ -43,5 +43,30 @@ describe("Gemini service boundary", () => {
     await expect(generateStructured("commentary two", schema, 100, "commentary")).rejects.toMatchObject({ kind: "busy" });
     for (const release of releases) release({ answer: "ok" });
     await Promise.all(tasks);
+  });
+  it("falls back from Gemini quota to Groq and keeps provider cooldowns separate", async () => {
+    let geminiCalls = 0; let groqCalls = 0;
+    setAiProvidersForTests({
+      gemini: async () => { geminiCalls += 1; throw new AiFailure("quota", 429, undefined, "quota", "gemini"); },
+      groq: async () => { groqCalls += 1; return { answer: "Verified output" }; },
+    }, { primary: "gemini", fallback: "groq", fallbackEnabled: true });
+    await expect(generateStructured("score", schema)).resolves.toEqual({ answer: "Verified output" });
+    await expect(generateStructured("score", schema)).resolves.toEqual({ answer: "Verified output" });
+    expect(geminiCalls).toBe(1);
+    expect(groqCalls).toBe(2);
+  });
+  it("fails when both providers are unavailable", async () => {
+    setAiProvidersForTests({
+      gemini: async () => { throw new AiFailure("provider", 503, undefined, "down", "gemini"); },
+      groq: async () => { throw new AiFailure("authentication", 401, undefined, "invalid credentials", "groq"); },
+    }, { primary: "gemini", fallback: "groq", fallbackEnabled: true });
+    await expect(generateStructured("score", schema)).rejects.toMatchObject({ kind: "authentication", provider: "groq" });
+  });
+  it("does not fall back after a valid moderation rejection", async () => {
+    let groqCalls = 0;
+    const moderationSchema = z.object({ allowed: z.boolean() });
+    setAiProvidersForTests({ gemini: async () => ({ allowed: false }), groq: async () => { groqCalls += 1; return { allowed: true }; } }, { primary: "gemini", fallback: "groq", fallbackEnabled: true });
+    await expect(generateStructured("moderate", moderationSchema)).resolves.toEqual({ allowed: false });
+    expect(groqCalls).toBe(0);
   });
 });

@@ -18,6 +18,11 @@ enum MatchStatus {
   COMPLETED
 }
 
+enum MatchSource {
+  SIMULATED
+  EXTERNAL
+}
+
 enum PredictionBucket {
   ZERO_TO_FIVE @map("0-5")
   SIX_TO_TEN   @map("6-10")
@@ -65,10 +70,18 @@ model Match {
   simulatorOwner String?
   simulatorLeaseUntil DateTime?
   teams       Json
+  source      MatchSource @default(SIMULATED)
+  externalProvider String?
+  externalId  String?
+  scheduledAt DateTime?
+  lastSyncedAt DateTime?
+  externalScore Json?
   innings     Innings[]
   balls       Ball[]
   chatMessages ChatMessage[]
   createdAt   DateTime   @default(now())
+  @@unique([externalProvider, externalId])
+  @@index([source, status, scheduledAt])
 }
 
 model Innings {
