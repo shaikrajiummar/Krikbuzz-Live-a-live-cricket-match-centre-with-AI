@@ -4,9 +4,10 @@ import { prisma } from "./db.js";
 import { authenticate, requireRole } from "./auth.js";
 import { initialInnings, scoreView, teamsFromJson } from "./scoring.js";
 import { recoverState, simulateDelivery } from "./simulator.js";
-import { PredictionError, getLeaderboard, personalPredictionStatus, predictionBodySchema, submitPrediction } from "./predictions.js";
+import { PredictionError, externalPersonalPredictionStatus, externalPredictionMarkets, getLeaderboard, personalPredictionStatus, predictionBodySchema, submitExternalPrediction, submitPrediction } from "./predictions.js";
 import { askMatch, chatHistory, FeatureError, moderateAndStoreChat, summaries } from "./ai-features.js";
 import { externalScoreView } from "./sportscore-view.js";
+import { externalScorecards } from "./external-scorecard.js";
 
 const idSchema = z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/);
 const sendError = (res: Response, status: number, error: string) => res.status(status).json({ error });
@@ -93,6 +94,35 @@ matchesRouter.post("/:id/predictions", authenticate, requireRole("FAN"), predict
   return res.status(201).json({ prediction: { ...prediction, bucket } });
 }));
 
+matchesRouter.get("/:id/predictions/markets", predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const match = await prisma.match.findUnique({ where: { id: id.data }, select: { id: true, source: true, status: true, format: true, scheduledAt: true, teams: true, externalScore: true } });
+  if (!match) return sendError(res, 404, "Match not found");
+  if (match.source !== "EXTERNAL") return res.json({ matchId: match.id, markets: null });
+  return res.json({ matchId: match.id, markets: externalPredictionMarkets(match) });
+}));
+
+matchesRouter.post("/:id/predictions/winner", authenticate, requireRole("FAN"), predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const body = z.object({ selection: z.string().min(1).max(32) }).strict().safeParse(req.body);
+  if (!body.success) return sendError(res, 400, "A match outcome is required");
+  const userId = (req as Request & { user?: { id: string } }).user?.id;
+  if (!userId) return sendError(res, 401, "Authentication required");
+  return res.status(201).json({ prediction: await submitExternalPrediction(id.data, userId, "MATCH_WINNER", body.data.selection) });
+}));
+
+matchesRouter.post("/:id/predictions/first-innings-total", authenticate, requireRole("FAN"), predictionHandle(async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) return sendError(res, 400, "Invalid match ID");
+  const body = z.object({ bucket: z.string().min(1).max(32) }).strict().safeParse(req.body);
+  if (!body.success) return sendError(res, 400, "A first-innings run range is required");
+  const userId = (req as Request & { user?: { id: string } }).user?.id;
+  if (!userId) return sendError(res, 401, "Authentication required");
+  return res.status(201).json({ prediction: await submitExternalPrediction(id.data, userId, "FIRST_INNINGS_TOTAL", body.data.bucket) });
+}));
+
 matchesRouter.get("/:id/predictions", authenticate, requireRole("FAN"), predictionHandle(async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
   if (!id.success) return sendError(res, 400, "Invalid match ID");
@@ -100,7 +130,7 @@ matchesRouter.get("/:id/predictions", authenticate, requireRole("FAN"), predicti
   if (!userId) return sendError(res, 401, "Authentication required");
   const match = await prisma.match.findUnique({ where: { id: id.data }, select: { source: true } });
   if (!match) return sendError(res, 404, "Match not found");
-  if (match.source === "EXTERNAL") return res.json({ available: false, reason: "Predictions are unavailable because SportScore does not provide a validated delivery sequence for this match.", window: { cycle: 1, innings: 1, over: 1, open: false }, prediction: null, history: [], currentUserRank: null });
+  if (match.source === "EXTERNAL") return res.json({ available: false, reason: "Next-over predictions require validated delivery data.", window: { cycle: 1, innings: 1, over: 1, open: false }, prediction: null, ...await externalPersonalPredictionStatus(id.data, userId) });
   return res.json(await personalPredictionStatus(id.data, userId));
 }));
 
@@ -123,20 +153,8 @@ matchesRouter.get("/:id/scorecard", handle(async (req, res) => {
   if (!found) return sendError(res, 404, "Match not found");
   if (found.match.source === "EXTERNAL") {
     const ext = found.match.externalScore as Record<string, unknown> | null;
-    const innings = Array.isArray(ext?.scorecard) ? ext.scorecard as Record<string, unknown>[] : [];
     const teamData = found.match.teams && typeof found.match.teams === "object" ? found.match.teams as Record<string, unknown> : {};
-    const teamName = (side: "home" | "away") => {
-      const team = teamData[side] && typeof teamData[side] === "object" ? teamData[side] as Record<string, unknown> : {};
-      return typeof team.name === "string" ? team.name : side === "home" ? "Home" : "Away";
-    };
-    const scorecards = innings.map((inning, index) => {
-      const batting = Array.isArray(inning.batting) ? inning.batting : [];
-      const bowling = Array.isArray(inning.bowling) ? inning.bowling : [];
-      const batters = batting.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object").map(row => ({ name: String(row.name ?? "Unknown"), runs: Number(row.runs ?? 0), balls: Number(row.balls ?? 0), fours: Number(row.fours ?? 0), sixes: Number(row.sixes ?? 0), strikeRate: row.sr == null ? null : String(row.sr), dismissal: typeof row.dismissal === "string" ? row.dismissal : null, out: Boolean(row.out) }));
-      const bowlers = bowling.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object").map(row => { const [overs = "0", balls = "0"] = String(row.overs ?? "0").split("."); return { name: String(row.name ?? "Unknown"), runs: Number(row.runs ?? 0), balls: Number(overs) * 6 + Number(balls), wickets: Number(row.wickets ?? 0), economy: row.econ == null ? null : String(row.econ) }; });
-      const balls = Number(inning.batting_balls ?? 0);
-      return { cycle: 1, innings: index + 1, battingTeam: teamName(index % 2 === 0 ? "home" : "away"), runs: Number(inning.batting_runs ?? 0), wickets: batters.filter(row => row.out).length, legalBalls: balls, overs: `${Math.floor(balls / 6)}.${balls % 6}`, extras: { wides: 0, noBalls: 0, byes: 0, legByes: 0 }, batters, bowlers };
-    });
+    const scorecards = externalScorecards(ext ?? {}, teamData);
     return res.json({ matchId: id.data, scorecards, source: "EXTERNAL", lastSyncedAt: found.match.lastSyncedAt });
   }
   const innings = await prisma.innings.findMany({ where: { matchId: id.data }, include: { balls: { orderBy: { seq: "asc" } } }, orderBy: [{ cycle: "asc" }, { number: "asc" }] });
