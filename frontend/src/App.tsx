@@ -1,43 +1,73 @@
-import { useEffect, useState } from 'react'
-import { ArrowRight, CircleDot, ShieldCheck } from 'lucide-react'
-import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { Suspense, lazy } from 'react'
+import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './auth'
-import { api } from './api'
-import MatchCentre from './MatchCentre'
-import AdminDashboard from './AdminDashboard'
+import { ErrorBoundary } from './components/ui/ErrorBoundary'
+import { Skeleton } from './components/ui'
+import AuthPage from './features/auth/AuthPage'
+import ProfilePage from './features/auth/ProfilePage'
+import HomePage from './features/matches/HomePage'
 import './App.css'
-import './phase5.css'
-import './admin.css'
 
-function AuthPage({ mode }: { mode: 'login' | 'signup' }) {
-  const signup = mode === 'signup'; const { user, login, signup: register, logout } = useAuth(); const navigate = useNavigate()
-  const [error, setError] = useState(''); const [loading, setLoading] = useState(false); const [showPassword, setShowPassword] = useState(false)
-  if (user) { const destination=user.role==='ADMIN'?'/admin':'/'; return <main className="auth-wrap"><section className="auth-card"><Link className="brand" to="/"><span className="brand-mark"><CircleDot size={21}/></span> krik<span>buzz</span></Link><p className="eyebrow">ACTIVE ACCOUNT</p><h1>Signed in as {user.name}.</h1><p className="muted">This browser uses one active Krikbuzz account across its tabs.</p><Link className="primary auth-continue" to={destination}>Continue to {user.role==='ADMIN'?'admin dashboard':'live matches'} <ArrowRight size={17}/></Link><button className="auth-switch" onClick={logout}>Sign out and switch account</button></section></main> }
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError(''); setLoading(true); const form = new FormData(event.currentTarget)
-    try {
-      const result = signup ? await register({ name: String(form.get('name')).trim(), email: String(form.get('email')).trim(), password: String(form.get('password')) }) : await login({ email: String(form.get('email')).trim(), password: String(form.get('password')) })
-      if ('error' in result) setError(result.error); else navigate(result.user.role === 'ADMIN' ? '/admin' : '/')
-    } catch { setError('Could not reach Krikbuzz. Please try again.') } finally { setLoading(false) }
-  }
-  return <main className="auth-wrap"><section className="auth-card"><Link className="brand" to="/"><span className="brand-mark"><CircleDot size={21}/></span> krik<span>buzz</span></Link><p className="eyebrow">YOUR MATCHDAY, LIVE</p><h1>{signup ? 'Join the conversation.' : 'Welcome back.'}</h1><p className="muted">{signup ? 'Create your fan account and follow every moment.' : 'Sign in to get back to the action.'}</p>
-    <form onSubmit={submit}>{signup && <label htmlFor="auth-name">Your name<input id="auth-name" name="name" autoComplete="name" required maxLength={80} placeholder="Your name"/></label>}<label htmlFor="auth-email">Email address<input id="auth-email" name="email" type="email" autoComplete="email" required placeholder="you@example.com"/></label><label htmlFor="auth-password">Password<span className="password-field"><input id="auth-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={signup ? 'new-password' : 'current-password'} minLength={signup ? 8 : 1} required placeholder={signup ? 'At least 8 characters' : 'Your password'}/><button type="button" className="password-toggle" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>{showPassword ? 'Hide' : 'Show'}</button></span></label>{error && <p role="alert" className="error">{error}</p>}<button className="primary" disabled={loading}>{loading ? 'Please wait…' : signup ? 'Create account' : 'Sign in'} <ArrowRight size={17}/></button></form>
-    <p className="switch">{signup ? 'Already a member?' : 'New to Krikbuzz?'} <Link to={signup ? '/login' : '/signup'}>{signup ? 'Sign in' : 'Create an account'}</Link></p><div className="secure"><ShieldCheck size={16}/> Your account is protected</div></section></main>
+const MatchCentre = lazy(() => import('./MatchCentre'))
+const AdminDashboard = lazy(() => import('./AdminDashboard'))
+
+function RouteFallback() {
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6" role="status" aria-label="Loading page">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="mt-4 h-36 w-full rounded-2xl" />
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
+        <Skeleton className="h-64 w-full rounded-2xl" />
+        <Skeleton className="h-64 w-full rounded-2xl md:col-span-2" />
+      </div>
+    </div>
+  )
 }
 
-type MatchSummary = { id:string; format:string; status:string; sequence:number; source?:'SIMULATED'|'EXTERNAL'; teams:{home:{code?:string;name:string};away:{code?:string;name:string}}; score:{cycle:number;innings:number;runs:number;wickets:number;overs:string;battingTeam:string;imported?:{home:string;away:string;statusText:string;competition:string}}; externalScore?:unknown; scheduledAt?:string|null; lastSyncedAt?:string|null; stale?:boolean }
-function shortCode(name:string, code?:string){return code??name.split(/\s+/).map(part=>part[0]).join('').slice(0,3).toUpperCase()}
-function Home() {
-  const { user, logout } = useAuth(); const [matches,setMatches]=useState<MatchSummary[]>([]); const [error,setError]=useState(''); const [loading,setLoading]=useState(true); const [tab,setTab]=useState<'Live'|'Upcoming'|'Completed'>('Live')
-  useEffect(()=>{let active=true;const load=async()=>{try{const data=await api.get<{matches:MatchSummary[]}>('/matches');if(active){setMatches(data.matches);setError('')}}catch(e){if(active)setError(e instanceof Error?e.message:'Matches could not be loaded')}finally{if(active)setLoading(false)}};void load();const timer=setInterval(()=>void load(),30_000);return()=>{active=false;clearInterval(timer)}},[])
-  const allMatches=matches.filter(match=>match.id!=='demo')
-  const liveCount=allMatches.filter(match=>match.status==='LIVE').length
-  const visible=allMatches.filter(match=>tab==='Live'?match.status==='LIVE':tab==='Completed'?match.status==='COMPLETED':match.status==='SCHEDULED')
-  const hasProvider=visible.some(match=>match.source==='EXTERNAL')
-  const cardScore=(match:MatchSummary,home:boolean)=>{if(match.source==='EXTERNAL')return (home?match.score.imported?.home:match.score.imported?.away)||'Score unavailable';const code=home?(match.teams.home.code??'IND'):(match.teams.away.code??'AUS');return match.score.battingTeam===code?`${match.score.runs}/${match.score.wickets}`:'—'}
-  return <main className="match-page match-list-page"><header className="match-nav"><Link className="brand" to="/"><span className="brand-mark"><CircleDot size={21}/></span> krik<span>buzz</span></Link><nav className="list-primary-nav" aria-label="Primary navigation"><Link className="active" to="/">Matches</Link></nav><div className="nav-user">{user?<><Link to="/profile">{user.name}</Link><button className="text-button" onClick={logout}>Sign out</button></>:<><Link to="/login">Sign in</Link><Link className="nav-cta" to="/signup">Join free</Link></>}</div></header><div className="home-shell"><div className="match-list-heading"><h1>Matches</h1><nav className="home-match-tabs" aria-label="Match categories">{(['Live','Upcoming','Completed'] as const).map(item=><button key={item} className={tab===item?'selected':''} aria-pressed={tab===item} onClick={()=>setTab(item)}>{item}{item==='Live'?` (${liveCount})`:''}</button>)}</nav></div>{loading?<div className="match-loading" role="status">Loading matches…</div>:error?<p className="error" role="alert">{error}</p>:visible.length===0?<p className="empty-inline">No {tab.toLowerCase()} matches are available right now.</p>:<div className="match-discovery">{visible.map(match=>{const external=match.source==='EXTERNAL';const title=match.score.imported?.competition??match.format;const status=match.score.imported?.statusText??match.status;const date=match.scheduledAt?new Date(match.scheduledAt).toLocaleString():match.lastSyncedAt?`Updated ${new Date(match.lastSyncedAt).toLocaleTimeString()}`:external?'Awaiting provider update':`Cycle ${match.score.cycle} · ${match.score.overs} overs`;return <Link className="discovery-match" to={`/matches/${match.id}`} key={match.id} aria-label={`${match.teams.home.name} versus ${match.teams.away.name}, ${status}, open match centre`}><div className="discovery-meta"><strong>{match.format}</strong><span>{title}</span><b className={match.status==='LIVE'?'home-live':''}>{status}{match.stale?' · stale':''}</b></div><div className="discovery-teams"><span><b className="discovery-code">{shortCode(match.teams.home.name,match.teams.home.code)}</b>{match.teams.home.name}</span><b>{cardScore(match,true)}</b></div><div className="discovery-teams"><span><b className="discovery-code">{shortCode(match.teams.away.name,match.teams.away.code)}</b>{match.teams.away.name}</span><b>{cardScore(match,false)}</b></div><div className="discovery-footer"><span>{date}</span><strong>Match centre <ArrowRight size={15}/></strong></div></Link>})}</div>}{hasProvider&&<p className="sportscore-attribution"><a href="https://sportscore.com/developers/cricket-api/" target="_blank" rel="noreferrer">Powered by SportScore</a></p>}</div></main>
+function MatchRoute() {
+  const { id } = useParams()
+  const { user, logout } = useAuth()
+  return id ? (
+    <Suspense fallback={<RouteFallback />}>
+      <MatchCentre matchId={id} user={user} logout={logout} />
+    </Suspense>
+  ) : (
+    <Navigate to="/" replace />
+  )
 }
-function MatchRoute() { const { id }=useParams(); const {user,logout}=useAuth(); return id ? <MatchCentre matchId={id} user={user} logout={logout}/> : <Navigate to="/" replace/> }
-function Profile() { const {user,logout}=useAuth(); if(!user)return <Navigate to="/login" replace/>; return <main className="match-page"><header className="match-nav"><Link className="brand" to="/">krik<span>buzz</span></Link><button onClick={logout}>Sign out</button></header><section className="home-shell"><p className="eyebrow">ACCOUNT</p><h1>{user.name}</h1><p>{user.email}</p><p>Role: {user.role === 'ADMIN' ? 'Administrator' : 'Fan'}</p><Link to={user.role==='ADMIN'?'/admin':'/'}>Open {user.role==='ADMIN'?'admin dashboard':'live match'}</Link></section></main> }
-function AdminGate() { const {user,logout}=useAuth(); return user?.role==='ADMIN'?<AdminDashboard currentUserId={user.id} currentUserName={user.name} onLogout={logout}/>:<Navigate to={user?'/':'/login'} replace/> }
-export default function App() { return <AuthProvider><BrowserRouter><Routes><Route path="/" element={<Home/>}/><Route path="/matches/:id" element={<MatchRoute/>}/><Route path="/login" element={<AuthPage mode="login"/>}/><Route path="/signup" element={<AuthPage mode="signup"/>}/><Route path="/profile" element={<Profile/>}/><Route path="/admin" element={<AdminGate/>}/><Route path="/admin/*" element={<AdminGate/>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes></BrowserRouter></AuthProvider> }
+
+function AdminGate() {
+  const { user, logout } = useAuth()
+  return user?.role === 'ADMIN' ? (
+    <Suspense fallback={<RouteFallback />}>
+      <AdminDashboard
+        currentUserId={user.id}
+        currentUserName={user.name}
+        onLogout={logout}
+      />
+    </Suspense>
+  ) : (
+    <Navigate to={user ? '/' : '/login'} replace />
+  )
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/matches/:id" element={<MatchRoute />} />
+            <Route path="/login" element={<AuthPage mode="login" />} />
+            <Route path="/signup" element={<AuthPage mode="signup" />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/admin" element={<AdminGate />} />
+            <Route path="/admin/*" element={<AdminGate />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ErrorBoundary>
+  )
+}

@@ -3,12 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f5f7f4" />
+    <meta name="theme-color" content="#075c3c" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/krikbuzz-icon.svg" type="image/svg+xml" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="description" content="Krikbuzz Live — every ball, every moment." />
+    <meta name="description" content="Krikbuzz Live — every ball, every moment. Real-time cricket scores, scorecards, AI match updates, and fan predictions." />
     <title>Krikbuzz Live — Every ball. Every moment.</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('krikbuzz-theme');
+          var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (dark) document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
